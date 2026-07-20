@@ -43,11 +43,23 @@ def build_reflective_subgraph(
 
     async def increment_node(state: ProductionState) -> dict:
         meta = state.get("meta", {})
-        rc = dict(meta.get("retry_counts", {}))
-        rc[stage] = rc.get(stage, 0) + 1
-        br = dict(meta.get("baseline_retries", {}))
-        br[stage] = br.get(stage, 0) + 1
+        result = state["review"][stage]
+        retry_count = meta.get("retry_counts", {}).get(stage, 0)
+        baseline = meta.get("baseline")
+        baseline_retry_count = meta.get("baseline_retries", {}).get(stage, 0)
+        action = decide(result, retry_count, max_retries, threshold,
+                        baseline=baseline, baseline_retry_count=baseline_retry_count,
+                        max_baseline_retries=max_baseline_retries)
         new_meta = dict(meta)
+        rc = dict(meta.get("retry_counts", {}))
+        br = dict(meta.get("baseline_retries", {}))
+        # 只有 retry 时才递增；区分来源（常规 vs 基准）避免互相消耗配额
+        if action == "retry":
+            if result.score < threshold:
+                rc[stage] = rc.get(stage, 0) + 1
+            else:
+                # score>=threshold 的 retry 必然是基准触发
+                br[stage] = br.get(stage, 0) + 1
         new_meta["retry_counts"] = rc
         new_meta["baseline_retries"] = br
         return {"meta": new_meta}

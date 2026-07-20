@@ -114,3 +114,33 @@ async def test_subgraph_without_comparator_keeps_phase1_behavior():
     state = make_initial_state("t1", "新闻", "u")
     result = await sg.ainvoke(state)
     assert result["review"]["script"].passed is True
+
+
+@pytest.mark.asyncio
+async def test_subgraph_regular_retry_does_not_consume_baseline_quota(tmp_path):
+    """常规 retry 不应消耗 baseline_retries 配额，后续 below_baseline 仍能触发基准 retry。"""
+    store = ChromaMemoryStore(persist_dir=str(tmp_path / "c"), meta_db=str(tmp_path / "m.db"))
+    writer = ExperienceWriter(store)
+    # 预填 5 条 9.5 历史，使 below_baseline 容易触发
+    from make_news.schema import ReviewResult as RR
+    for _ in range(5):
+        writer.write("script", RR(score=9.5, passed=True), "passed", "seed")
+    comparator = BaselineComparator(ExperienceReader(store), min_samples=5, sigma=1.0)
+
+    call_scores = iter([6.0, 8.0, 8.0])  # 初始6.0(<7.5常规retry)→8.0(>=7.5但below_baseline基准retry)→8.0(基准retry耗尽→pass)
+    calls = {"n": 0}
+
+    async def execute(state, suggestions=""):
+        calls["n"] += 1
+        return {"script": Script(final="脚本", draft="脚本").model_dump()}
+
+    async def review(state):
+        return ReviewResult(score=next(call_scores), passed=True, suggestions="")
+
+    sg = build_reflective_subgraph(execute, review, stage="script", threshold=7.5,
+                                   max_retries=3, comparator=comparator, writer=writer,
+                                   max_baseline_retries=1)
+    state = make_initial_state("t1", "新闻", "u")
+    await sg.ainvoke(state)
+    # 期望：初始1 + 常规retry1 + 基准retry1 = 3 次 execute
+    assert calls["n"] == 3, f"期望3次execute，实际{calls['n']}"
