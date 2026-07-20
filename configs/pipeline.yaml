@@ -1,0 +1,21 @@
+nodes:
+  - collect
+  - research
+  - script
+  - storyboard
+  - assets
+  - compose
+  - review
+  - output
+reflection:
+  thresholds:
+    script: 7.5
+    storyboard: 7.0
+    assets: 8.0
+    compose: 7.5
+  max_retries: 3
+middleware:
+  collect: [logging, tracing]
+  script: [logging, tracing, retry, cache]
+  assets: [logging, tracing, ratelimit, retry, cache]
+  compose: [logging, tracing, retry]

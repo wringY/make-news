@@ -1,0 +1,6 @@
+enabled: true
+sensitive_words:
+  - 敏感词1
+  - 敏感词2
+input_validation:
+  max_length: 50000
