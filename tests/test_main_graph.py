@@ -43,3 +43,28 @@ async def test_main_graph_collect_rejects_oversize_input(tmp_path):
             audio_dir=str(tmp_path / "aud"),
             image_dir=str(tmp_path / "img"),
         )
+
+
+# 追加到 tests/test_main_graph.py
+import pytest
+from make_news.experience.reader import ExperienceReader
+from make_news.orchestration.main_graph import run_pipeline
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_archives_experience(tmp_path):
+    video_path = str(tmp_path / "out.mp4")
+    state = await run_pipeline(
+        news_raw="某地今日发生重大新闻事件，影响深远。",
+        url="http://example.com/news",
+        out_path=video_path,
+        audio_dir=str(tmp_path / "aud"),
+        image_dir=str(tmp_path / "img"),
+        task_id="exp1",
+    )
+    # 经验库应有归档记录（至少 script 环节一条）
+    from make_news.memory.store import ChromaMemoryStore
+    store = ChromaMemoryStore()  # 与 run_pipeline 用同一全局 store
+    records = ExperienceReader(store).recent("script")
+    assert len(records) >= 1
+    # 清理：删除本测试写入的记录避免污染（可选，因 ChromaDB 无简单删除，跳过）

@@ -22,6 +22,10 @@ from make_news.context.manager import ContextManager
 from make_news.memory.store import ChromaMemoryStore
 from make_news.safety.guard import SafetyGuard
 from make_news.config import Config
+from make_news.reflection.baseline import BaselineComparator
+from make_news.experience.writer import ExperienceWriter
+from make_news.experience.reader import ExperienceReader
+from make_news.agents.multi_role_reviewer import build_reviewer
 
 
 async def collect_node(state: ProductionState) -> dict:
@@ -47,10 +51,19 @@ async def research_node(state: ProductionState) -> dict:
     return {"research": report.model_dump()}
 
 
-async def script_subgraph_factory():
+async def script_subgraph_factory(store):
     cfg = Config.pipeline()
-    threshold = cfg["reflection"]["thresholds"]["script"]
-    max_retries = cfg["reflection"]["max_retries"]
+    reflection = cfg["reflection"]
+    threshold = reflection["thresholds"]["script"]
+    max_retries = reflection["max_retries"]
+    baseline_cfg = reflection.get("baseline", {})
+    comparator = BaselineComparator(
+        ExperienceReader(store),
+        min_samples=baseline_cfg.get("min_samples", 5),
+        sigma=baseline_cfg.get("sigma", 1.0),
+    ) if store is not None else None
+    writer = ExperienceWriter(store) if store is not None else None
+    max_baseline_retries = baseline_cfg.get("max_baseline_retries", 1)
 
     async def execute(state, suggestions=""):
         agent = ScriptwriterAgent(llm=get_llm(), ctx_mgr=ContextManager(), suggestions=suggestions)
@@ -59,10 +72,13 @@ async def script_subgraph_factory():
         return {"script": script.model_dump()}
 
     async def review(state):
-        return await ReviewerAgent(llm=get_llm(), stage="script").run(state)
+        reviewer = build_reviewer("script", get_llm())
+        return await reviewer.run(state)
 
-    return build_reflective_subgraph(execute, review, stage="script",
-                                     threshold=threshold, max_retries=max_retries)
+    return build_reflective_subgraph(
+        execute, review, stage="script", threshold=threshold, max_retries=max_retries,
+        comparator=comparator, writer=writer, max_baseline_retries=max_baseline_retries,
+    )
 
 
 async def storyboard_node(state: ProductionState) -> dict:
@@ -121,7 +137,7 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
         # 同名字段。子图内部 review["script"] 存 ReviewResult 实例（Task 15 契约，自洽）。
         nonlocal script_sg
         if script_sg is None:
-            script_sg = await script_subgraph_factory()
+            script_sg = await script_subgraph_factory(store)
         return await script_sg.ainvoke(state)
 
     graph.add_node("collect", collect_node)
