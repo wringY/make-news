@@ -135,3 +135,12 @@ class ExperienceRecord(BaseModel):
             passed=md.get("passed", False), outcome=md.get("outcome", "passed"),
         )
         return obj
+
+
+class BaselineReport(BaseModel):
+    sample_size: int
+    percentile: float | None = None
+    mean: float | None = None
+    std: float | None = None
+    below_baseline: bool = False
+    note: str = ""
