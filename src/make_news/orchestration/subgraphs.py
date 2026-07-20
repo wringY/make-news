@@ -1,4 +1,4 @@
-"""三段式反思子图：执行 → 评审 → 决策。"""
+"""三段式反思子图：执行 → 评审 → 决策（+ 计数递增）。"""
 from langgraph.graph import StateGraph, END
 from make_news.orchestration.state import ProductionState
 from make_news.reflection.decision import decide
@@ -23,32 +23,32 @@ def build_reflective_subgraph(execute_fn, review_fn, stage: str, threshold: floa
         review_dict[stage] = result
         return {"review": review_dict}
 
-    async def decision_node(state: ProductionState) -> dict:
-        result = state["review"][stage]
-        # meta 在 ProductionState 中是 model_dump() 后的 dict 视图，
-        # 用下标访问 retry_counts（而非属性访问）。
+    async def increment_node(state: ProductionState) -> dict:
+        """决定 retry 后递增 retry_counts。仅更新 meta，不写任何路由信号。"""
         meta = state.get("meta", {})
-        retry_count = meta.get("retry_counts", {}).get(stage, 0)
-        action = decide(result, retry_count, max_retries, threshold)
+        rc = dict(meta.get("retry_counts", {}))
+        rc[stage] = rc.get(stage, 0) + 1
         new_meta = dict(meta)
-        if action == "retry":
-            rc = dict(meta.get("retry_counts", {}))
-            rc[stage] = rc.get(stage, 0) + 1
-            new_meta["retry_counts"] = rc
-        # 将决策结果暂存到 meta，供条件边读取（避免在计数已递增后重算）。
-        new_meta["_pending_action"] = action
+        new_meta["retry_counts"] = rc
         return {"meta": new_meta}
 
-    def route_after_decision(state: ProductionState) -> str:
+    def route_after_review(state: ProductionState) -> str:
+        """基于当前 review 与 retry_counts（尚未递增）重新计算路由。
+
+        - retry：进入 increment_node 递增计数后回到 execute
+        - 否则（pass/human）：直接结束
+        """
         meta = state.get("meta", {})
-        action = meta.get("_pending_action", "human")
-        return "execute" if action == "retry" else END
+        retry_count = meta.get("retry_counts", {}).get(stage, 0)
+        result = state["review"][stage]
+        action = decide(result, retry_count, max_retries, threshold)
+        return "increment" if action == "retry" else END
 
     sub.add_node("execute", execute_node)
     sub.add_node("review", review_node)
-    sub.add_node("decision", decision_node)
+    sub.add_node("increment", increment_node)
     sub.set_entry_point("execute")
     sub.add_edge("execute", "review")
-    sub.add_edge("review", "decision")
-    sub.add_conditional_edges("decision", route_after_decision, {"execute": "execute", END: END})
+    sub.add_conditional_edges("review", route_after_review, {"increment": "increment", END: END})
+    sub.add_edge("increment", "execute")
     return sub.compile()

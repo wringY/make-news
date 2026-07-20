@@ -28,6 +28,29 @@ async def test_generate_assets_creates_images_and_audios(tmp_path):
     assert len(new_assets.images) == 2
     assert len(new_assets.audios) == 2
 
+
+@pytest.mark.asyncio
+async def test_generate_assets_writes_back_to_store(tmp_path):
+    """F2 修复：新生成的图片应写回 store 的 materials namespace，使去重库增长。"""
+    state = make_initial_state("t1", "n", "u")
+    state["storyboard"] = Storyboard(shots=[
+        Shot(index=0, narration="第一句", image_prompt="一只猫在窗台", duration=2.0),
+    ]).model_dump()
+    store = ChromaMemoryStore(persist_dir=str(tmp_path/"c"), meta_db=str(tmp_path/"m.db"))
+    await generate_assets(
+        state,
+        tts=FakeTTS(),
+        image_provider=PlaceholderImageProvider(out_dir=str(tmp_path/"img")),
+        audio_dir=str(tmp_path/"aud"),
+        store=store,
+    )
+    # 写回后应能在 materials namespace 检索到该素材
+    hits = store.search("materials", "一只猫在窗台", k=5)
+    assert len(hits) == 1
+    assert hits[0].content == "一只猫在窗台"
+    assert hits[0].metadata.get("path", "").endswith(".png")
+    assert hits[0].metadata.get("source") == "generated"
+
 @pytest.mark.asyncio
 async def test_compose_video_node_produces_file(tmp_path):
     state = make_initial_state("t1", "n", "u")

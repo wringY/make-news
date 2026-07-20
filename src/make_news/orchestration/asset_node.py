@@ -1,12 +1,13 @@
 # src/make_news/orchestration/asset_node.py
 """素材生成与视频合成节点。"""
 import os
+import uuid
 from make_news.providers.tts import TTSProvider
 from make_news.providers.image import ImageProvider
 from make_news.providers.video import compose_video as ffmpeg_compose
 from make_news.providers.tts import get_tts
 from make_news.providers.image import get_image
-from make_news.schema import Asset, AssetManifest, VideoArtifact
+from make_news.schema import Asset, AssetManifest, VideoArtifact, MemoryItem
 from make_news.skills.asset_dedup import AssetDedupSkill
 
 
@@ -41,6 +42,16 @@ async def generate_assets(state: dict, tts: TTSProvider | None = None,
         else:
             p = await image_provider.generate(image_prompt, seed=str(index))
             images.append(Asset(kind="image", path=p, source="generated"))
+            # F2 修复：新生成的图片写回 store（"materials" namespace），
+            # 让去重库随生成而增长，AssetDedupSkill 跨任务复用。
+            if store is not None:
+                tag = ",".join(storyboard.get("tags", [])) if isinstance(storyboard, dict) else ""
+                store.add(MemoryItem(
+                    id=f"mat_{index}_{uuid.uuid4().hex}",
+                    namespace="materials",
+                    content=image_prompt,
+                    metadata={"path": p, "tag": tag, "index": index, "source": "generated"},
+                ))
         audio_path = os.path.join(audio_dir, f"shot_{index}.mp3")
         await tts.generate(narration, audio_path)
         audios.append(Asset(kind="audio", path=audio_path, source="generated"))
