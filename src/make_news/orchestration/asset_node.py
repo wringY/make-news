@@ -19,40 +19,46 @@ async def generate_assets(state: dict, tts: TTSProvider | None = None,
     os.makedirs(audio_dir, exist_ok=True)
     dedup = AssetDedupSkill(store=store) if store else None
 
-    storyboard = state.get("storyboard")
-    if not storyboard or not storyboard.shots:
+    storyboard = state.get("storyboard") or {}
+    shots = storyboard.get("shots", []) if isinstance(storyboard, dict) else []
+    if not shots:
         return AssetManifest()
 
     images: list[Asset] = []
     audios: list[Asset] = []
-    for shot in storyboard.shots:
+    for shot in shots:
+        image_prompt = shot.get("image_prompt")
+        narration = shot.get("narration")
+        index = shot.get("index")
         # 素材去重
         reused_path = None
         if dedup:
-            r = await dedup.execute(query=shot.image_prompt)
+            r = await dedup.execute(query=image_prompt)
             if r["hit"]:
                 reused_path = r["path"]
         if reused_path:
             images.append(Asset(kind="image", path=reused_path, source="reused"))
         else:
-            p = await image_provider.generate(shot.image_prompt, seed=str(shot.index))
+            p = await image_provider.generate(image_prompt, seed=str(index))
             images.append(Asset(kind="image", path=p, source="generated"))
-        audio_path = os.path.join(audio_dir, f"shot_{shot.index}.mp3")
-        await tts.generate(shot.narration, audio_path)
+        audio_path = os.path.join(audio_dir, f"shot_{index}.mp3")
+        await tts.generate(narration, audio_path)
         audios.append(Asset(kind="audio", path=audio_path, source="generated"))
     return AssetManifest(images=images, audios=audios)
 
 
 async def compose_video_node(state: dict, out_path: str = "data/output/news.mp4",
                              duration_per_image: float = 3.0) -> VideoArtifact:
-    assets = state.get("assets")
-    if not assets or not assets.images or not assets.audios:
+    assets = state.get("assets") or {}
+    image_assets = assets.get("images", []) if isinstance(assets, dict) else []
+    audio_assets = assets.get("audios", []) if isinstance(assets, dict) else []
+    if not image_assets or not audio_assets:
         raise ValueError("缺少素材，无法合成视频")
     path = ffmpeg_compose(
-        images=[a.path for a in assets.images],
-        audios=[a.path for a in assets.audios],
+        images=[a.get("path") for a in image_assets],
+        audios=[a.get("path") for a in audio_assets],
         out_path=out_path,
         duration_per_image=duration_per_image,
     )
-    duration = duration_per_image * len(assets.images)
+    duration = duration_per_image * len(image_assets)
     return VideoArtifact(path=path, duration=duration, quality=7.5)

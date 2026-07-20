@@ -17,10 +17,12 @@ class FakeTTS(TTSProvider):
 @pytest.mark.asyncio
 async def test_generate_assets_creates_images_and_audios(tmp_path):
     state = make_initial_state("t1", "n", "u")
+    # Task 12 契约：make_initial_state 返回的 storyboard 是 model_dump() 的 dict。
+    # 此处通过下标赋以 dict 形态真实还原 state 串联形态。
     state["storyboard"] = Storyboard(shots=[
         Shot(index=0, narration="第一句", image_prompt="图1", duration=2.0),
         Shot(index=1, narration="第二句", image_prompt="图2", duration=2.0),
-    ])
+    ]).model_dump()
     store = ChromaMemoryStore(persist_dir=str(tmp_path/"c"), meta_db=str(tmp_path/"m.db"))
     new_assets = await generate_assets(state, tts=FakeTTS(), image_provider=PlaceholderImageProvider(out_dir=str(tmp_path/"img")), audio_dir=str(tmp_path/"aud"), store=store)
     assert len(new_assets.images) == 2
@@ -45,12 +47,11 @@ async def test_compose_video_node_produces_file(tmp_path):
              "-t", "1", "-c:a", "libmp3lame", a],
             check=True, capture_output=True,
         )
-    # make_initial_state 返回 model_dump() 的 dict；此处用 AssetManifest 模型替换，
-    # 以匹配 compose_video_node 对 .images/.audios 属性访问的约定。
+    # Task 12 契约：state["assets"] 是 model_dump() 的 dict，asset_node 以 dict 下标读取。
     state["assets"] = AssetManifest(
         images=[Asset(kind="image", path=p1), Asset(kind="image", path=p2)],
         audios=[Asset(kind="audio", path=a1), Asset(kind="audio", path=a2)],
-    )
+    ).model_dump()
     out = str(tmp_path / "out.mp4")
     video = await compose_video_node(state, out_path=out, duration_per_image=1.0)
     import os
