@@ -1,0 +1,161 @@
+# src/make_news/orchestration/main_graph.py
+"""主图组装：采集→研报→脚本(反思)→分镜→素材→合成→终审→输出。
+
+跨任务契约（Task 12）：ProductionState 是 dict 视图——各字段是 model_dump() 后的 dict。
+因此本图中所有节点写回 state 的模型值都必须先 .model_dump()，所有读 state 字段
+一律用 dict 下标（而非属性访问）。brief 给出的参考实现违反了该契约，本文件在保持
+brief 整体结构的前提下做了最小修正（详见 task-17-report.md 的 concerns 一节）。
+"""
+from langgraph.graph import StateGraph, END
+from langgraph.checkpoint.memory import MemorySaver
+from make_news.orchestration.state import ProductionState, make_initial_state
+from make_news.orchestration.subgraphs import build_reflective_subgraph
+from make_news.orchestration.asset_node import generate_assets, compose_video_node
+from make_news.providers.llm import get_llm
+from make_news.providers.tts import get_tts
+from make_news.providers.image import get_image
+from make_news.agents.researcher import ResearcherAgent
+from make_news.agents.scriptwriter import ScriptwriterAgent
+from make_news.agents.storyboard import StoryboardAgent
+from make_news.agents.reviewer import ReviewerAgent
+from make_news.context.manager import ContextManager
+from make_news.memory.store import ChromaMemoryStore
+from make_news.safety.guard import SafetyGuard
+from make_news.config import Config
+
+
+async def collect_node(state: ProductionState) -> dict:
+    """采集 + 输入安全校验。"""
+    guard = SafetyGuard()
+    # state["news_item"] 是 dict 视图，用下标取 raw。
+    news_item = state["news_item"]
+    raw = news_item.get("raw", "")
+    r = guard.check_input({"text": raw}, source="rss")
+    if not r.passed:
+        raise RuntimeError(f"输入校验失败: {r.findings}")
+    summary = raw[:100]
+    # 修正：news_item 是 dict，不能属性赋值；复制后改 summary。
+    new_news = dict(news_item)
+    new_news["summary"] = summary
+    return {"news_item": new_news}
+
+
+async def research_node(state: ProductionState) -> dict:
+    agent = ResearcherAgent(llm=get_llm(), ctx_mgr=ContextManager())
+    report = await agent.run(state)
+    # 修正：写回 state 的模型值必须 model_dump()（brief 直接 return report 违反 dict 视图契约）。
+    return {"research": report.model_dump()}
+
+
+async def script_subgraph_factory():
+    cfg = Config.pipeline()
+    threshold = cfg["reflection"]["thresholds"]["script"]
+    max_retries = cfg["reflection"]["max_retries"]
+
+    async def execute(state, suggestions=""):
+        agent = ScriptwriterAgent(llm=get_llm(), ctx_mgr=ContextManager(), suggestions=suggestions)
+        script = await agent.run(state)
+        # 修正：写回 state 的 Script 必须 model_dump()（brief 直接 return script 违反契约）。
+        return {"script": script.model_dump()}
+
+    async def review(state):
+        return await ReviewerAgent(llm=get_llm(), stage="script").run(state)
+
+    return build_reflective_subgraph(execute, review, stage="script",
+                                     threshold=threshold, max_retries=max_retries)
+
+
+async def storyboard_node(state: ProductionState) -> dict:
+    agent = StoryboardAgent(llm=get_llm(), ctx_mgr=ContextManager())
+    sb = await agent.run(state)
+    # 修正：Storyboard 写回 state 必须 model_dump()。
+    return {"storyboard": sb.model_dump()}
+
+
+def make_assets_node(audio_dir, image_dir, store):
+    async def assets_node(state: ProductionState) -> dict:
+        img_provider = get_image()
+        # 让占位图像 provider 把图片写到指定 image_dir。
+        if hasattr(img_provider, "out_dir"):
+            img_provider.out_dir = image_dir
+        assets = await generate_assets(state, tts=get_tts(), image_provider=img_provider,
+                                       audio_dir=audio_dir, store=store)
+        # 修正：generate_assets 返回 AssetManifest 模型，写回 state 必须 model_dump()。
+        return {"assets": assets.model_dump()}
+    return assets_node
+
+
+def make_compose_node(out_path, duration_per_image=3.0):
+    async def compose_node(state: ProductionState) -> dict:
+        video = await compose_video_node(state, out_path=out_path, duration_per_image=duration_per_image)
+        # 修正：compose_video_node 返回 VideoArtifact 模型，写回 state 必须 model_dump()。
+        return {"video": video.model_dump()}
+    return compose_node
+
+
+async def review_final_node(state: ProductionState) -> dict:
+    """终审：汇总内容侧安全检查，critical 走 human_review（brief 在未通过时 raise）。"""
+    guard = SafetyGuard()
+    findings_pre = []
+    # 修正：state["script"] 是 dict 视图，brief 用属性访问 state["script"].final 会失败；
+    # 改为 dict 下标取 "final"。
+    script = state.get("script") or {}
+    if script:
+        final_text = script.get("final", "") if isinstance(script, dict) else getattr(script, "final", "")
+        findings_pre.append(guard.check_content(final_text, stage="script"))
+    gate = guard.final_gate({"findings_pre": findings_pre})
+    if not gate.passed:
+        raise RuntimeError(f"终审未通过: risk={gate.risk_level} action={gate.action}")
+    return {}
+
+
+def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
+                     audio_dir="data/output/audio", image_dir="data/output/images",
+                     store=None):
+    """组装并编译主图。"""
+    graph = StateGraph(ProductionState)
+    script_sg = None
+
+    async def script_wrapper(state):
+        # 反思子图返回完整 state（非 patch）；LangGraph channel 合并时其 patch 覆盖主图
+        # 同名字段。子图内部 review["script"] 存 ReviewResult 实例（Task 15 契约，自洽）。
+        nonlocal script_sg
+        if script_sg is None:
+            script_sg = await script_subgraph_factory()
+        return await script_sg.ainvoke(state)
+
+    graph.add_node("collect", collect_node)
+    graph.add_node("research", research_node)
+    graph.add_node("script", script_wrapper)
+    graph.add_node("storyboard", storyboard_node)
+    graph.add_node("assets", make_assets_node(audio_dir, image_dir, store))
+    graph.add_node("compose", make_compose_node(out_path))
+    graph.add_node("review", review_final_node)
+
+    graph.set_entry_point("collect")
+    graph.add_edge("collect", "research")
+    graph.add_edge("research", "script")
+    graph.add_edge("script", "storyboard")
+    graph.add_edge("storyboard", "assets")
+    graph.add_edge("assets", "compose")
+    graph.add_edge("compose", "review")
+    graph.add_edge("review", END)
+
+    return graph.compile(checkpointer=checkpointer)
+
+
+async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/output/news.mp4",
+                       audio_dir: str = "data/output/audio", image_dir: str = "data/output/images",
+                       task_id: str = "task1") -> ProductionState:
+    """端到端入口：组装主图并执行，返回最终 state（dict 视图）。"""
+    import os
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+    os.makedirs(audio_dir, exist_ok=True)
+    store = ChromaMemoryStore()
+    checkpointer = MemorySaver()
+    app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
+                           audio_dir=audio_dir, image_dir=image_dir, store=store)
+    state = make_initial_state(task_id=task_id, news_raw=news_raw, url=url)
+    config = {"configurable": {"thread_id": task_id}}
+    result = await app.ainvoke(state, config=config)
+    return result
