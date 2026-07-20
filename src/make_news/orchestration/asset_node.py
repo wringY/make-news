@@ -35,7 +35,10 @@ async def generate_assets(state: dict, tts: TTSProvider | None = None,
         reused_path = None
         if dedup:
             r = await dedup.execute(query=image_prompt)
-            if r["hit"]:
+            # 去重命中后必须验证文件确实存在：run_pipeline 使用全局持久化 store，
+            # 跨运行累积旧素材记录，其 path 可能指向已不存在的 tmp_path，
+            # 若直接复用会让 ffmpeg concat 打开失败。陈旧路径则跳过复用、回退新生成。
+            if r["hit"] and r.get("path") and os.path.isfile(r["path"]):
                 reused_path = r["path"]
         if reused_path:
             images.append(Asset(kind="image", path=reused_path, source="reused"))

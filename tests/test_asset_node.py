@@ -52,6 +52,40 @@ async def test_generate_assets_writes_back_to_store(tmp_path):
     assert hits[0].metadata.get("source") == "generated"
 
 @pytest.mark.asyncio
+async def test_generate_assets_falls_back_when_reused_path_missing(tmp_path):
+    """回归修复：去重命中但 path 指向的文件不存在时，应回退新生成而非复用陈旧路径。"""
+    import os
+    from make_news.schema import MemoryItem
+    state = make_initial_state("t1", "n", "u")
+    state["storyboard"] = Storyboard(shots=[
+        Shot(index=0, narration="第一句", image_prompt="一只猫在窗台", duration=2.0),
+    ]).model_dump()
+    store = ChromaMemoryStore(persist_dir=str(tmp_path/"c"), meta_db=str(tmp_path/"m.db"))
+    # 往 store 写一条 materials 记录，path 指向一个不存在的文件
+    stale_path = str(tmp_path / "missing.png")
+    assert not os.path.isfile(stale_path)
+    store.add(MemoryItem(
+        id="mat_stale_0",
+        namespace="materials",
+        content="一只猫在窗台",
+        metadata={"path": stale_path, "tag": "", "index": 0, "source": "generated"},
+    ))
+    new_assets = await generate_assets(
+        state,
+        tts=FakeTTS(),
+        image_provider=PlaceholderImageProvider(out_dir=str(tmp_path/"img")),
+        audio_dir=str(tmp_path/"aud"),
+        store=store,
+    )
+    assert len(new_assets.images) == 1
+    asset = new_assets.images[0]
+    # 应新生成而非复用陈旧路径
+    assert asset.source == "generated"
+    assert asset.path != stale_path
+    assert os.path.isfile(asset.path)
+
+
+@pytest.mark.asyncio
 async def test_compose_video_node_produces_file(tmp_path):
     state = make_initial_state("t1", "n", "u")
     from make_news.providers.image import PlaceholderImageProvider
