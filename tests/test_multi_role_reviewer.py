@@ -48,3 +48,22 @@ async def test_multi_role_fallback_on_all_failures():
     state = {"script": {"final": "x"}}
     r = await mr.run(state)
     assert r.score == 7.0  # 兜底分数
+
+
+@pytest.mark.asyncio
+async def test_multi_role_fallback_when_all_roles_fail_but_summary_succeeds():
+    """所有角色评审失败但汇总 LLM 成功时，应走兜底 7.0，不解析汇总输出。"""
+    class RolesFailSummaryOKLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.call_count = 0
+        async def generate(self, system, user, **kw):
+            self.call_count += 1
+            # 角色评审（前3次调用）抛异常，汇总（第4次）返回看似正常的分数
+            if self.call_count <= 3:
+                raise RuntimeError("role boom")
+            return "SCORE:9.9\nISSUES:无\nSUGGESTIONS:无"
+    mr = MultiRoleReviewer(RolesFailSummaryOKLLM(), ROLES, SUM_PROMPT)
+    state = {"script": {"final": "x"}}
+    r = await mr.run(state)
+    assert r.score == 7.0  # 兜底，不是 9.9

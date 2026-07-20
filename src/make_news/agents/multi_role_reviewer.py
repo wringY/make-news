@@ -12,21 +12,28 @@ class MultiRoleReviewer:
         self.roles = roles
         self.summarize_prompt = summarize_prompt
 
-    async def _role_review(self, role: RoleSpec, target: str) -> str:
+    async def _role_review(self, role: RoleSpec, target: str) -> str | None:
         system = (f"你是脚本评审中的【{role.name}】角色，负责{role.dimension}。"
                   f"关注：{role.focus}。给该维度0-10分并指出问题。")
         try:
             return await self.llm.generate(system, target[:1500])
-        except Exception as e:
-            return f"[{role.name}评审失败: {e}]"
+        except Exception:
+            # 失败返回 None，由 run 统一兜底，避免失败标记混入汇总文本被误解析
+            return None
 
     async def run(self, state: dict) -> ReviewResult:
         script = state.get("script")
         target = script.get("final", "") if isinstance(script, dict) else getattr(script, "final", "")
         # 1. 并行角色评审
         opinions = await asyncio.gather(*[self._role_review(r, target) for r in self.roles])
+        # 混合兜底：若所有角色评审都失败，直接返回兜底，不调汇总（避免解析含失败标记的汇总输出）
+        opinions_clean = [o for o in opinions if o is not None]
+        if not opinions_clean:
+            return ReviewResult(score=7.0, passed=False, issues=[],
+                                suggestions="所有角色评审均失败，兜底评分")
         # 2. 汇总
-        combined = "\n\n".join(f"=== {r.name} ({r.dimension}) ===\n{o}" for r, o in zip(self.roles, opinions))
+        combined = "\n\n".join(f"=== {r.name} ({r.dimension}) ===\n{o}"
+                               for r, o in zip(self.roles, opinions) if o is not None)
         try:
             summary = await self.llm.generate(self.summarize_prompt, combined)
             return parse_review(summary, "script")
