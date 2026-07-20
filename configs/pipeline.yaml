@@ -14,6 +14,29 @@ reflection:
     assets: 8.0
     compose: 7.5
   max_retries: 3
+  baseline:
+    min_samples: 5
+    sigma: 1.0
+    max_baseline_retries: 1
+  multi_role:
+    script:
+      enabled: true
+      roles:
+        - name: editor
+          dimension: 新闻价值与角度
+          focus: 选题角度、新闻价值、事实准确性
+        - name: copywriter
+          dimension: 文案节奏与口语化
+          focus: 播报节奏、口语自然度、听觉友好
+        - name: compliance
+          dimension: 合规与风险
+          focus: 敏感词、合规风险、版权
+      summarize_prompt: |
+        你是脚本评审汇总人。读取三方评审意见，综合出一份评审结果。
+        若三方意见冲突（如文案认可但合规反对），在 issues 中标记 severity=high 并说明冲突。
+        输出格式：SCORE:数字
+        ISSUES:问题列表
+        SUGGESTIONS:修改建议
 middleware:
   collect: [logging, tracing]
   script: [logging, tracing, retry, cache]

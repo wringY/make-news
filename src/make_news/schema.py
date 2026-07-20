@@ -144,3 +144,9 @@ class BaselineReport(BaseModel):
     std: float | None = None
     below_baseline: bool = False
     note: str = ""
+
+
+class RoleSpec(BaseModel):
+    name: str
+    dimension: str
+    focus: str
