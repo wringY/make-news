@@ -23,7 +23,8 @@ def test_final_gate_blocks_when_findings_critical():
     g = SafetyGuard()
     r = SafetyResult(passed=False, risk_level="critical", findings=[], action="block")
     gate = g.final_gate({"findings_pre": [r]})
-    assert gate.action == "block"
+    assert gate.action == "human_review"
+    assert gate.passed is False
 
 def test_final_gate_passes_clean():
     g = SafetyGuard()

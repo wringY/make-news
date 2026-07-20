@@ -63,6 +63,8 @@ class SafetyGuard:
                     worst = r.risk_level
         passed = worst in ("none", "low")
         action = _ACTION_FROM_SEVERITY.get(worst, "pass") if worst != "none" else "pass"
+        if worst == "critical":
+            action = "human_review"
         return SafetyResult(passed=passed, risk_level=worst, action=action)
 
     def _build(self, findings: list[Finding]) -> SafetyResult:
