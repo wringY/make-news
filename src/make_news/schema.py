@@ -80,3 +80,58 @@ class TaskMeta(BaseModel):
     task_id: str
     retry_counts: dict[str, int] = Field(default_factory=dict)
     budget: int = 0
+
+
+import uuid as _uuid
+
+
+class ExperienceRecord(BaseModel):
+    id: str = Field(default_factory=lambda: _uuid.uuid4().hex)
+    stage: str
+    task_id: str
+    score: float
+    dimensions: dict[str, float] = Field(default_factory=dict)
+    issues: list[Issue] = Field(default_factory=list)
+    suggestions: str = ""
+    passed: bool
+    outcome: Literal["passed", "retried", "human"]
+
+    def __init__(self, *, stage: str, task_id: str, review: ReviewResult, outcome: str, **kwargs):
+        super().__init__(
+            stage=stage, task_id=task_id,
+            score=review.score, dimensions=review.dimensions,
+            issues=review.issues, suggestions=review.suggestions,
+            passed=review.passed, outcome=outcome, **kwargs,
+        )
+
+    def to_memory_item(self) -> "MemoryItem":
+        issues_text = "; ".join(i.description for i in self.issues)
+        content = f"[{self.stage}] {self.suggestions} {issues_text}".strip()
+        # 结构化字段平铺到 metadata（ChromaDB where filter 需扁平）
+        metadata = {
+            "stage": self.stage,
+            "task_id": self.task_id,
+            "score": self.score,
+            "outcome": self.outcome,
+            "passed": self.passed,
+            "dimensions_json": __import__("json").dumps(self.dimensions, ensure_ascii=False),
+            "issues_json": __import__("json").dumps([i.model_dump() for i in self.issues], ensure_ascii=False),
+            "suggestions": self.suggestions,
+        }
+        return MemoryItem(id=self.id, namespace="experience", content=content, metadata=metadata)
+
+    @classmethod
+    def from_memory_item(cls, m: "MemoryItem") -> "ExperienceRecord":
+        import json
+        md = m.metadata
+        dimensions = json.loads(md.get("dimensions_json", "{}"))
+        issues = [Issue(**i) for i in json.loads(md.get("issues_json", "[]"))]
+        # 绕过自定义 __init__（它要求 review 参数），直接构造
+        obj = cls.__new__(cls)
+        BaseModel.__init__(obj,
+            id=m.id, stage=md["stage"], task_id=md.get("task_id", ""),
+            score=md.get("score", 0.0), dimensions=dimensions,
+            issues=issues, suggestions=md.get("suggestions", ""),
+            passed=md.get("passed", False), outcome=md.get("outcome", "passed"),
+        )
+        return obj
