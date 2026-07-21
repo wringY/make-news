@@ -4,7 +4,7 @@ from make_news.skills.sensitive_scan import SensitiveScanSkill
 from make_news.skills.fact_check import FactCheckSkill
 from make_news.skills.asset_dedup import AssetDedupSkill
 from make_news.skills.oral_rewrite import OralRewriteSkill
-from make_news.skills.intro_caption import IntroCaptionSkill
+from make_news.skills.intro_caption import IntroCaptionFlowSkill
 from make_news.memory.store import ChromaMemoryStore
 from make_news.providers.llm import StubLLM
 
@@ -46,7 +46,22 @@ def test_registry_search_by_tag():
     results = reg.search("扫描", tags=None)
     assert any(s.name == "sensitive_scan" for s in results)
 
-def test_intro_caption_generates_text():
-    skill = IntroCaptionSkill(channel_name="测试频道")
-    out = skill.execute(topic="今日要闻")
-    assert "测试频道" in out
+@pytest.mark.asyncio
+async def test_intro_caption_generates_text(tmp_path):
+    from make_news.skills.intro_caption import IntroCaptionFlowSkill
+    from make_news.providers.llm import StubLLM
+
+    class FakeTTS:
+        async def generate(self, text, out_path):
+            import os
+            os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+            with open(out_path, "wb") as f:
+                f.write(b"\x00")
+            return out_path
+
+    audio_out = str(tmp_path / "intro.mp3")
+    skill = IntroCaptionFlowSkill(channel_name="测试频道", llm=StubLLM(), tts=FakeTTS())
+    ctx = await skill.execute(topic="今日要闻", audio_out=audio_out)
+    assert "caption_text" in ctx
+    assert "audio_path" in ctx
+    assert ctx["audio_path"] == audio_out
