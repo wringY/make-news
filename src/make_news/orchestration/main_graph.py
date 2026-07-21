@@ -6,6 +6,7 @@
 一律用 dict 下标（而非属性访问）。brief 给出的参考实现违反了该契约，本文件在保持
 brief 整体结构的前提下做了最小修正（详见 task-17-report.md 的 concerns 一节）。
 """
+import uuid
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 from make_news.orchestration.state import ProductionState, make_initial_state
@@ -148,6 +149,12 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
     if tracing_client is None:
         tracing_client = LangfuseClient.from_env()
 
+    # 全链路共享 trace_id：build_main_graph 生成一次，注入所有节点的 NodeContext。
+    # 这样 TracingMiddleware 的 `if not ctx.trace_id` 为 False（已有值），不会为每节点
+    # 重新生成 trace_id，从而在 Langfuse 上呈现 1 条贯穿全链路的 trace（而非 7 条独立 trace）。
+    # span_id 仍由各节点独立生成（span_id 不需要贯穿，只有 trace_id 贯穿）。
+    shared_trace_id = uuid.uuid4().hex
+
     def _wrap(name, fn):
         # with_middleware 把节点包成洋葱：middlewares[0] 最外层。
         # 注意：中间件洋葱协议（middleware/base.py）的节点签名是 (NodeContext) -> result，
@@ -160,7 +167,7 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
                                   build_middleware_chain(name, app_config, tracing_client))
 
         async def langgraph_node(state):
-            ctx = NodeContext(node_name=name, state=state)
+            ctx = NodeContext(node_name=name, state=state, trace_id=shared_trace_id)
             return await wrapped(ctx)
 
         return langgraph_node
