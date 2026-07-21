@@ -150,3 +150,13 @@ class RoleSpec(BaseModel):
     name: str
     dimension: str
     focus: str
+
+
+class FlowStep(BaseModel):
+    name: str
+    action: Literal["llm", "tool", "skill"]
+    params: dict = Field(default_factory=dict)
+    input_map: dict = Field(default_factory=dict)
+    output_key: str
+
+    model_config = {"arbitrary_types_allowed": True}
