@@ -43,3 +43,59 @@ async def test_main_graph_collect_rejects_oversize_input(tmp_path):
             audio_dir=str(tmp_path / "aud"),
             image_dir=str(tmp_path / "img"),
         )
+
+
+# 追加到 tests/test_main_graph.py
+import pytest
+from make_news.experience.reader import ExperienceReader
+from make_news.orchestration.main_graph import run_pipeline
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_archives_experience(tmp_path):
+    video_path = str(tmp_path / "out.mp4")
+    state = await run_pipeline(
+        news_raw="某地今日发生重大新闻事件，影响深远。",
+        url="http://example.com/news",
+        out_path=video_path,
+        audio_dir=str(tmp_path / "aud"),
+        image_dir=str(tmp_path / "img"),
+        task_id="exp1",
+    )
+    # 经验库应有归档记录（至少 script 环节一条）
+    from make_news.memory.store import ChromaMemoryStore
+    store = ChromaMemoryStore()  # 与 run_pipeline 用同一全局 store
+    records = ExperienceReader(store).recent("script")
+    assert len(records) >= 1
+    # 清理：删除本测试写入的记录避免污染（可选，因 ChromaDB 无简单删除，跳过）
+
+
+@pytest.mark.asyncio
+async def test_flywheel_experience_grows_across_runs(tmp_path):
+    """连续两次运行，经验库 script 记录应增长（飞轮写入验证）。"""
+    import shutil, os
+    # 用独立 store 路径，避免污染
+    chroma_dir = str(tmp_path / "chroma")
+    db_path = str(tmp_path / "memory.db")
+    # 通过环境变量无法覆盖默认路径——run_pipeline 用全局 ChromaMemoryStore()
+    # 因此本测试改为直接调 build_main_graph + 注入 store
+    from make_news.memory.store import ChromaMemoryStore
+    from make_news.experience.reader import ExperienceReader
+    from make_news.orchestration.main_graph import build_main_graph
+    from make_news.orchestration.state import make_initial_state
+    from langgraph.checkpoint.memory import MemorySaver
+
+    store = ChromaMemoryStore(persist_dir=chroma_dir, meta_db=db_path)
+    app = build_main_graph(checkpointer=MemorySaver(),
+                           out_path=str(tmp_path / "o.mp4"),
+                           audio_dir=str(tmp_path / "aud"),
+                           image_dir=str(tmp_path / "img"),
+                           store=store)
+    s1 = make_initial_state("fly1", "某新闻事件", "u")
+    await app.ainvoke(s1, config={"configurable": {"thread_id": "fly1"}})
+    n1 = len(ExperienceReader(store).recent("script"))
+    s2 = make_initial_state("fly2", "另一新闻事件", "u")
+    await app.ainvoke(s2, config={"configurable": {"thread_id": "fly2"}})
+    n2 = len(ExperienceReader(store).recent("script"))
+    assert n2 > n1  # 经验库增长
+    assert n2 >= 2
