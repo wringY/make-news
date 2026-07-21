@@ -18,3 +18,11 @@ image:
   providers:
     placeholder:
       type: placeholder
+reviewer:
+  default_provider: stub
+  providers:
+    stub:
+      type: stub
+      banned_phrases:
+        - 违禁词1
+        - 违禁词2

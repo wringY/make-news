@@ -160,3 +160,10 @@ class FlowStep(BaseModel):
     output_key: str
 
     model_config = {"arbitrary_types_allowed": True}
+
+
+class ReviewVerdict(BaseModel):
+    flagged: bool
+    risk_level: Literal["none", "low", "medium", "high", "critical"] = "none"
+    categories: list[str] = Field(default_factory=list)
+    detail: str = ""
