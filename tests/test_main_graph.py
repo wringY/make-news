@@ -99,3 +99,101 @@ async def test_flywheel_experience_grows_across_runs(tmp_path):
     n2 = len(ExperienceReader(store).recent("script"))
     assert n2 > n1  # 经验库增长
     assert n2 >= 2
+
+
+# 追加到 tests/test_main_graph.py
+@pytest.mark.asyncio
+async def test_main_graph_wraps_nodes_with_middleware(tmp_path):
+    """主图节点被中间件包裹：注入 fake tracing client，run_pipeline 后收到各节点 span。"""
+    from make_news.orchestration.main_graph import build_main_graph
+    from make_news.orchestration.state import make_initial_state
+    from langgraph.checkpoint.memory import MemorySaver
+
+    class FakeSpan:
+        def __init__(self, name):
+            self.name = name
+            self.ended = False
+        def end(self, **kw): self.ended = True
+        def update(self, **kw): pass
+
+    class FakeClient:
+        def __init__(self):
+            self.spans = []
+        def start_span(self, name, trace_id="", metadata=None):
+            s = FakeSpan(name)
+            self.spans.append(s)
+            return s
+
+    fake_client = FakeClient()
+    app = build_main_graph(checkpointer=MemorySaver(),
+                           out_path=str(tmp_path / "o.mp4"),
+                           audio_dir=str(tmp_path / "aud"),
+                           image_dir=str(tmp_path / "img"),
+                           store=None,
+                           tracing_client=fake_client)
+    state = make_initial_state("mw1", "某新闻事件", "u")
+    await app.ainvoke(state, config={"configurable": {"thread_id": "mw1"}})
+    # 至少 collect/research 等节点的 span 被开过
+    span_names = [s.name for s in fake_client.spans]
+    assert "collect" in span_names
+    assert "research" in span_names
+    # 所有 span 都被 end
+    assert all(s.ended for s in fake_client.spans)
+
+
+@pytest.mark.asyncio
+async def test_main_graph_without_tracing_client_still_runs(tmp_path):
+    """tracing_client=None（默认）时主图仍正常运行（向后兼容）。"""
+    from make_news.orchestration.main_graph import build_main_graph
+    from make_news.orchestration.state import make_initial_state
+    from langgraph.checkpoint.memory import MemorySaver
+    from make_news.memory.store import ChromaMemoryStore
+
+    store = ChromaMemoryStore(persist_dir=str(tmp_path / "c"), meta_db=str(tmp_path / "m.db"))
+    app = build_main_graph(checkpointer=MemorySaver(),
+                           out_path=str(tmp_path / "o.mp4"),
+                           audio_dir=str(tmp_path / "aud"),
+                           image_dir=str(tmp_path / "img"),
+                           store=store)
+    state = make_initial_state("mw2", "新闻", "u")
+    result = await app.ainvoke(state, config={"configurable": {"thread_id": "mw2"}})
+    assert "video" in result
+
+
+@pytest.mark.asyncio
+async def test_main_graph_trace_id_consistent_across_nodes(tmp_path):
+    """所有节点的 span 共享同一 trace_id（全链路贯穿）。"""
+    from make_news.orchestration.main_graph import build_main_graph
+    from make_news.orchestration.state import make_initial_state
+    from langgraph.checkpoint.memory import MemorySaver
+
+    class FakeSpan:
+        def __init__(self):
+            self.ended = False
+        def end(self, **kw): self.ended = True
+        def update(self, **kw): pass
+
+    class FakeClient:
+        def __init__(self):
+            self.spans = []  # list of {"span", "name", "trace_id"}
+        def start_span(self, name, trace_id="", metadata=None):
+            s = FakeSpan()
+            self.spans.append({"span": s, "name": name, "trace_id": trace_id})
+            return s
+
+    fake_client = FakeClient()
+    # 用 store=None 避免 ChromaDB，但端到端需要 TTS——若 edge-tts 网络 503 失败，
+    # 此测试可能无法完整跑完。若网络失败，在报告中说明（不伪造通过）。
+    # 为降低网络依赖，可只跑前几个节点验证 trace_id 一致——但 LangGraph 难以中途停。
+    # 接受：若网络可用则验证 trace_id 全一致；若网络失败则报告 BLOCKED_BY_NETWORK。
+    app = build_main_graph(checkpointer=MemorySaver(),
+                           out_path=str(tmp_path / "o.mp4"),
+                           audio_dir=str(tmp_path / "aud"),
+                           image_dir=str(tmp_path / "img"),
+                           store=None,
+                           tracing_client=fake_client)
+    state = make_initial_state("trace1", "某新闻", "u")
+    await app.ainvoke(state, config={"configurable": {"thread_id": "trace1"}})
+    trace_ids = [s["trace_id"] for s in fake_client.spans]
+    assert len(trace_ids) >= 2  # 至少两个节点
+    assert all(tid == trace_ids[0] for tid in trace_ids)  # 全部一致

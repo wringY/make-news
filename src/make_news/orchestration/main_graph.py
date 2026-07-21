@@ -6,6 +6,7 @@
 一律用 dict 下标（而非属性访问）。brief 给出的参考实现违反了该契约，本文件在保持
 brief 整体结构的前提下做了最小修正（详见 task-17-report.md 的 concerns 一节）。
 """
+import uuid
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
 from make_news.orchestration.state import ProductionState, make_initial_state
@@ -26,6 +27,9 @@ from make_news.reflection.baseline import BaselineComparator
 from make_news.experience.writer import ExperienceWriter
 from make_news.experience.reader import ExperienceReader
 from make_news.agents.multi_role_reviewer import build_reviewer
+from make_news.middleware.base import with_middleware, NodeContext
+from make_news.orchestration.middleware_loader import build_middleware_chain
+from make_news.observability.langfuse_client import LangfuseClient
 
 
 async def collect_node(state: ProductionState) -> dict:
@@ -127,7 +131,7 @@ async def review_final_node(state: ProductionState) -> dict:
 
 def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
                      audio_dir="data/output/audio", image_dir="data/output/images",
-                     store=None):
+                     store=None, tracing_client=None):
     """组装并编译主图。"""
     graph = StateGraph(ProductionState)
     script_sg = None
@@ -140,13 +144,41 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
             script_sg = await script_subgraph_factory(store)
         return await script_sg.ainvoke(state)
 
-    graph.add_node("collect", collect_node)
-    graph.add_node("research", research_node)
-    graph.add_node("script", script_wrapper)
-    graph.add_node("storyboard", storyboard_node)
-    graph.add_node("assets", make_assets_node(audio_dir, image_dir, store))
-    graph.add_node("compose", make_compose_node(out_path))
-    graph.add_node("review", review_final_node)
+    app_config = Config.pipeline()
+    # tracing_client 未传时从环境变量创建（无凭证降级 Noop）
+    if tracing_client is None:
+        tracing_client = LangfuseClient.from_env()
+
+    # 全链路共享 trace_id：build_main_graph 生成一次，注入所有节点的 NodeContext。
+    # 这样 TracingMiddleware 的 `if not ctx.trace_id` 为 False（已有值），不会为每节点
+    # 重新生成 trace_id，从而在 Langfuse 上呈现 1 条贯穿全链路的 trace（而非 7 条独立 trace）。
+    # span_id 仍由各节点独立生成（span_id 不需要贯穿，只有 trace_id 贯穿）。
+    shared_trace_id = uuid.uuid4().hex
+
+    def _wrap(name, fn):
+        # with_middleware 把节点包成洋葱：middlewares[0] 最外层。
+        # 注意：中间件洋葱协议（middleware/base.py）的节点签名是 (NodeContext) -> result，
+        # 而 LangGraph 主图节点签名是 (state dict) -> state patch dict。brief 给出的
+        # `_wrap(name, fn) = with_middleware(fn, chain)` 直接把 LangGraph 节点喂给洋葱，
+        # 会导致中间件拿到 state dict 当作 ctx（LoggingMiddleware/TracingMiddleware 访问
+        # ctx.node_name 立即 AttributeError）。因此这里加一层适配：构造 NodeContext
+        # 喂给洋葱，洋葱内层调用 fn(ctx.state) 获取 LangGraph state patch 并原样返回。
+        wrapped = with_middleware(lambda ctx: fn(ctx.state),
+                                  build_middleware_chain(name, app_config, tracing_client))
+
+        async def langgraph_node(state):
+            ctx = NodeContext(node_name=name, state=state, trace_id=shared_trace_id)
+            return await wrapped(ctx)
+
+        return langgraph_node
+
+    graph.add_node("collect", _wrap("collect", collect_node))
+    graph.add_node("research", _wrap("research", research_node))
+    graph.add_node("script", _wrap("script", script_wrapper))
+    graph.add_node("storyboard", _wrap("storyboard", storyboard_node))
+    graph.add_node("assets", _wrap("assets", make_assets_node(audio_dir, image_dir, store)))
+    graph.add_node("compose", _wrap("compose", make_compose_node(out_path)))
+    graph.add_node("review", _wrap("review", review_final_node))
 
     graph.set_entry_point("collect")
     graph.add_edge("collect", "research")
