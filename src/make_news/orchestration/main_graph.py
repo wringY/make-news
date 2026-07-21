@@ -26,6 +26,9 @@ from make_news.reflection.baseline import BaselineComparator
 from make_news.experience.writer import ExperienceWriter
 from make_news.experience.reader import ExperienceReader
 from make_news.agents.multi_role_reviewer import build_reviewer
+from make_news.middleware.base import with_middleware, NodeContext
+from make_news.orchestration.middleware_loader import build_middleware_chain
+from make_news.observability.langfuse_client import LangfuseClient
 
 
 async def collect_node(state: ProductionState) -> dict:
@@ -127,7 +130,7 @@ async def review_final_node(state: ProductionState) -> dict:
 
 def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
                      audio_dir="data/output/audio", image_dir="data/output/images",
-                     store=None):
+                     store=None, tracing_client=None):
     """组装并编译主图。"""
     graph = StateGraph(ProductionState)
     script_sg = None
@@ -140,13 +143,35 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
             script_sg = await script_subgraph_factory(store)
         return await script_sg.ainvoke(state)
 
-    graph.add_node("collect", collect_node)
-    graph.add_node("research", research_node)
-    graph.add_node("script", script_wrapper)
-    graph.add_node("storyboard", storyboard_node)
-    graph.add_node("assets", make_assets_node(audio_dir, image_dir, store))
-    graph.add_node("compose", make_compose_node(out_path))
-    graph.add_node("review", review_final_node)
+    app_config = Config.pipeline()
+    # tracing_client 未传时从环境变量创建（无凭证降级 Noop）
+    if tracing_client is None:
+        tracing_client = LangfuseClient.from_env()
+
+    def _wrap(name, fn):
+        # with_middleware 把节点包成洋葱：middlewares[0] 最外层。
+        # 注意：中间件洋葱协议（middleware/base.py）的节点签名是 (NodeContext) -> result，
+        # 而 LangGraph 主图节点签名是 (state dict) -> state patch dict。brief 给出的
+        # `_wrap(name, fn) = with_middleware(fn, chain)` 直接把 LangGraph 节点喂给洋葱，
+        # 会导致中间件拿到 state dict 当作 ctx（LoggingMiddleware/TracingMiddleware 访问
+        # ctx.node_name 立即 AttributeError）。因此这里加一层适配：构造 NodeContext
+        # 喂给洋葱，洋葱内层调用 fn(ctx.state) 获取 LangGraph state patch 并原样返回。
+        wrapped = with_middleware(lambda ctx: fn(ctx.state),
+                                  build_middleware_chain(name, app_config, tracing_client))
+
+        async def langgraph_node(state):
+            ctx = NodeContext(node_name=name, state=state)
+            return await wrapped(ctx)
+
+        return langgraph_node
+
+    graph.add_node("collect", _wrap("collect", collect_node))
+    graph.add_node("research", _wrap("research", research_node))
+    graph.add_node("script", _wrap("script", script_wrapper))
+    graph.add_node("storyboard", _wrap("storyboard", storyboard_node))
+    graph.add_node("assets", _wrap("assets", make_assets_node(audio_dir, image_dir, store)))
+    graph.add_node("compose", _wrap("compose", make_compose_node(out_path)))
+    graph.add_node("review", _wrap("review", review_final_node))
 
     graph.set_entry_point("collect")
     graph.add_edge("collect", "research")
