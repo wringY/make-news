@@ -197,3 +197,37 @@ async def test_main_graph_trace_id_consistent_across_nodes(tmp_path):
     trace_ids = [s["trace_id"] for s in fake_client.spans]
     assert len(trace_ids) >= 2  # 至少两个节点
     assert all(tid == trace_ids[0] for tid in trace_ids)  # 全部一致
+
+
+# 追加到 tests/test_main_graph.py
+@pytest.mark.asyncio
+async def test_review_final_node_blocks_banned_phrase():
+    """review_final_node 注入 stub reviewer，脚本含 banned_phrase 时终审 raise。"""
+    from unittest.mock import patch
+    from make_news.orchestration.main_graph import review_final_node
+    from make_news.providers.reviewer import StubContentReviewer
+    from make_news.orchestration.state import make_initial_state
+
+    # review_final_node 内部 new SafetyGuard(reviewer=get_reviewer())，patch get_reviewer
+    with patch('make_news.orchestration.main_graph.get_reviewer',
+               return_value=StubContentReviewer(banned_phrases=["违禁词Z"])):
+        state = make_initial_state("rev1", "n", "u")
+        state["script"]["final"] = "这是违禁词Z的脚本内容"
+        with pytest.raises(RuntimeError, match="终审未通过"):
+            await review_final_node(state)
+
+
+@pytest.mark.asyncio
+async def test_review_final_node_passes_clean_script():
+    """clean 脚本（无敏感词无违禁词）终审通过。"""
+    from unittest.mock import patch
+    from make_news.orchestration.main_graph import review_final_node
+    from make_news.providers.reviewer import StubContentReviewer
+    from make_news.orchestration.state import make_initial_state
+
+    with patch('make_news.orchestration.main_graph.get_reviewer',
+               return_value=StubContentReviewer(banned_phrases=["违禁词Z"])):
+        state = make_initial_state("rev2", "n", "u")
+        state["script"]["final"] = "这是一段正常的新闻脚本"
+        result = await review_final_node(state)
+        assert result == {}  # 通过返回空 patch

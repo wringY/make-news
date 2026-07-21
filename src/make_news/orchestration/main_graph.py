@@ -15,6 +15,7 @@ from make_news.orchestration.asset_node import generate_assets, compose_video_no
 from make_news.providers.llm import get_llm
 from make_news.providers.tts import get_tts
 from make_news.providers.image import get_image
+from make_news.providers.reviewer import get_reviewer
 from make_news.agents.researcher import ResearcherAgent
 from make_news.agents.scriptwriter import ScriptwriterAgent
 from make_news.agents.storyboard import StoryboardAgent
@@ -114,15 +115,15 @@ def make_compose_node(out_path, duration_per_image=3.0):
 
 
 async def review_final_node(state: ProductionState) -> dict:
-    """终审：汇总内容侧安全检查，critical 走 human_review（brief 在未通过时 raise）。"""
-    guard = SafetyGuard()
+    """终审：注入第三方审核，await check_content，汇总安全检查。critical 走 human_review。"""
+    guard = SafetyGuard(reviewer=get_reviewer())
     findings_pre = []
     # 修正：state["script"] 是 dict 视图，brief 用属性访问 state["script"].final 会失败；
     # 改为 dict 下标取 "final"。
     script = state.get("script") or {}
     if script:
         final_text = script.get("final", "") if isinstance(script, dict) else getattr(script, "final", "")
-        findings_pre.append(guard.check_content(final_text, stage="script"))
+        findings_pre.append(await guard.check_content(final_text, stage="script"))
     gate = guard.final_gate({"findings_pre": findings_pre})
     if not gate.passed:
         raise RuntimeError(f"终审未通过: risk={gate.risk_level} action={gate.action}")
