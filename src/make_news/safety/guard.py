@@ -27,11 +27,13 @@ _ACTION_FROM_SEVERITY = {
 
 
 class SafetyGuard:
-    def __init__(self, sensitive_words: list[str] | None = None, max_length: int | None = None):
+    def __init__(self, sensitive_words: list[str] | None = None, max_length: int | None = None,
+                 reviewer=None):
         cfg = Config.safety()
         self.enabled = cfg.get("enabled", True)
         self.sensitive_words = sensitive_words if sensitive_words is not None else cfg.get("sensitive_words", [])
         self.max_length = max_length if max_length is not None else cfg.get("input_validation", {}).get("max_length", 50000)
+        self._reviewer = reviewer  # None 时纯本地扫描（向后兼容第一阶段）
 
     def check_input(self, payload: dict, source: str = "rss") -> SafetyResult:
         if not self.enabled:
@@ -43,14 +45,27 @@ class SafetyGuard:
                                     description=f"输入超长 {len(text)} > {self.max_length}", action="block"))
         return self._build(findings)
 
-    def check_content(self, content: str, stage: str = "") -> SafetyResult:
+    async def check_content(self, content: str, stage: str = "") -> SafetyResult:
         if not self.enabled:
             return SafetyResult(passed=True)
         findings = []
+        # 1. 本地敏感词扫描（不变）
         for w in self.sensitive_words:
             if w and w in content:
                 findings.append(Finding(kind="sensitive_word", location=stage,
                                         severity="high", description=f"命中敏感词: {w}", action="block"))
+        # 2. 第三方审核（若注入）
+        if self._reviewer is not None:
+            try:
+                verdict = await self._reviewer.review(content)
+                if verdict.flagged:
+                    sev = verdict.risk_level if verdict.risk_level != "none" else "high"
+                    findings.append(Finding(kind="third_party_review", location=stage,
+                                            severity=sev, description=verdict.detail, action="block"))
+            except Exception as e:
+                # 降级：审核失败不阻断，记 low finding，继续用本地扫描结果
+                findings.append(Finding(kind="review_unavailable", location=stage,
+                                        severity="low", description=f"第三方审核不可用: {e}", action="warn"))
         return self._build(findings)
 
     def final_gate(self, context: dict) -> SafetyResult:
