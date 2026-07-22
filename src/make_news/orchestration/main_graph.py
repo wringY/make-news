@@ -132,8 +132,11 @@ async def review_final_node(state: ProductionState) -> dict:
 
 def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
                      audio_dir="data/output/audio", image_dir="data/output/images",
-                     store=None, tracing_client=None):
-    """组装并编译主图。"""
+                     store=None, tracing_client=None, interrupt_before=None):
+    """组装并编译主图。
+
+    interrupt_before: 节点名列表，在这些节点前中断（测试中途崩溃恢复用）。
+    """
     graph = StateGraph(ProductionState)
     script_sg = None
 
@@ -190,7 +193,7 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
     graph.add_edge("compose", "review")
     graph.add_edge("review", END)
 
-    return graph.compile(checkpointer=checkpointer)
+    return graph.compile(checkpointer=checkpointer, interrupt_before=interrupt_before or ())
 
 
 async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/output/news.mp4",
@@ -216,7 +219,14 @@ async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/outpu
             await checkpointer.setup()
             app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
                                    audio_dir=audio_dir, image_dir=image_dir, store=store)
-            result = await app.ainvoke(state, config=config)
+            # 断点恢复：检查该 thread_id 是否已有 checkpoint。
+            # 有（含终态或中途）→ ainvoke(None) 从 checkpoint 续跑，skip 已完成节点；
+            # 无（首次）→ ainvoke(state) 起新跑。
+            existing = await app.aget_state(config)
+            if existing is not None and (existing.next or existing.values):
+                result = await app.ainvoke(None, config=config)
+            else:
+                result = await app.ainvoke(state, config=config)
         return result
     else:
         checkpointer = MemorySaver()
