@@ -31,6 +31,7 @@ async def test_celery_executor_submit_eager(tmp_path):
     app = get_celery_app()
     app.conf.task_always_eager = True
     app.conf.task_eager_propagates = True
+    app.conf.task_store_eager_result = True
     # 注册任务
     from make_news.execution.celery_app import run_pipeline_task as _rpt
     app.task(name="make_news.execution.run_pipeline")(_rpt)
@@ -46,10 +47,10 @@ async def test_celery_executor_submit_eager(tmp_path):
             image_dir=str(tmp_path / "img"),
         )
     st = ex.get_status(task_id)
-    assert st.status in ("success", "pending", "running")  # eager 下通常 success
-    if st.status == "success":
-        result = ex.get_result(task_id)
-        assert result is not None
+    assert st.status == "success"
+    result = ex.get_result(task_id)
+    assert result is not None
+    assert "video" in result
 
 
 def test_celery_executor_get_status_unknown_task():
