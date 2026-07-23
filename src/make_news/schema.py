@@ -167,3 +167,11 @@ class ReviewVerdict(BaseModel):
     risk_level: Literal["none", "low", "medium", "high", "critical"] = "none"
     categories: list[str] = Field(default_factory=list)
     detail: str = ""
+
+
+class TaskStatus(BaseModel):
+    task_id: str
+    status: Literal["pending", "running", "success", "failed"] = "pending"
+    result: dict | None = None
+    error: str | None = None
+    progress: str = ""

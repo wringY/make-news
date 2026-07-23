@@ -20,6 +20,11 @@ dev = [
 obs = [
     "langfuse>=2.0",
 ]
+dist = [
+    "celery>=5.0",
+    "redis>=5.0",
+    "langgraph-checkpoint-sqlite>=2.0",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -132,8 +132,11 @@ async def review_final_node(state: ProductionState) -> dict:
 
 def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
                      audio_dir="data/output/audio", image_dir="data/output/images",
-                     store=None, tracing_client=None):
-    """组装并编译主图。"""
+                     store=None, tracing_client=None, interrupt_before=None):
+    """组装并编译主图。
+
+    interrupt_before: 节点名列表，在这些节点前中断（测试中途崩溃恢复用）。
+    """
     graph = StateGraph(ProductionState)
     script_sg = None
 
@@ -190,21 +193,44 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
     graph.add_edge("compose", "review")
     graph.add_edge("review", END)
 
-    return graph.compile(checkpointer=checkpointer)
+    return graph.compile(checkpointer=checkpointer, interrupt_before=interrupt_before or ())
 
 
 async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/output/news.mp4",
                        audio_dir: str = "data/output/audio", image_dir: str = "data/output/images",
-                       task_id: str = "task1") -> ProductionState:
-    """端到端入口：组装主图并执行，返回最终 state（dict 视图）。"""
+                       task_id: str = "task1",
+                       checkpoint_db: str | None = None) -> ProductionState:
+    """端到端入口：组装主图并执行，返回最终 state（dict 视图）。
+
+    checkpoint_db=None 时用 MemorySaver（向后兼容第一阶段）；
+    checkpoint_db 给定路径时用 AsyncSqliteSaver 持久化断点恢复。
+    """
     import os
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     os.makedirs(audio_dir, exist_ok=True)
     store = ChromaMemoryStore()
-    checkpointer = MemorySaver()
-    app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
-                           audio_dir=audio_dir, image_dir=image_dir, store=store)
     state = make_initial_state(task_id=task_id, news_raw=news_raw, url=url)
     config = {"configurable": {"thread_id": task_id}}
-    result = await app.ainvoke(state, config=config)
-    return result
+
+    if checkpoint_db is not None:
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+        os.makedirs(os.path.dirname(checkpoint_db) or ".", exist_ok=True)
+        async with AsyncSqliteSaver.from_conn_string(checkpoint_db) as checkpointer:
+            await checkpointer.setup()
+            app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
+                                   audio_dir=audio_dir, image_dir=image_dir, store=store)
+            # 断点恢复：检查该 thread_id 是否已有 checkpoint。
+            # 有（含终态或中途）→ ainvoke(None) 从 checkpoint 续跑，skip 已完成节点；
+            # 无（首次）→ ainvoke(state) 起新跑。
+            existing = await app.aget_state(config)
+            if existing is not None and (existing.next or existing.values):
+                result = await app.ainvoke(None, config=config)
+            else:
+                result = await app.ainvoke(state, config=config)
+        return result
+    else:
+        checkpointer = MemorySaver()
+        app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
+                               audio_dir=audio_dir, image_dir=image_dir, store=store)
+        result = await app.ainvoke(state, config=config)
+        return result
