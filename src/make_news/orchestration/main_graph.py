@@ -56,8 +56,8 @@ async def research_node(state: ProductionState) -> dict:
     return {"research": report.model_dump()}
 
 
-async def script_subgraph_factory(store):
-    cfg = Config.pipeline()
+async def script_subgraph_factory(store, channel=None):
+    cfg = Config.pipeline(channel)
     reflection = cfg["reflection"]
     threshold = reflection["thresholds"]["script"]
     max_retries = reflection["max_retries"]
@@ -93,13 +93,22 @@ async def storyboard_node(state: ProductionState) -> dict:
     return {"storyboard": sb.model_dump()}
 
 
-def make_assets_node(audio_dir, image_dir, store):
+def make_assets_node(audio_dir, image_dir, store, channel=None):
     async def assets_node(state: ProductionState) -> dict:
         img_provider = get_image()
         # 让占位图像 provider 把图片写到指定 image_dir。
         if hasattr(img_provider, "out_dir"):
             img_provider.out_dir = image_dir
-        assets = await generate_assets(state, tts=get_tts(), image_provider=img_provider,
+        # TTS 接入：仍调 get_tts()（保留 mg.get_tts 的 patch 点，测试用 FakeTTS 绕过 edge-tts 503），
+        # 同时让频道 voice 生效——从合并配置 Config.pipeline(channel) 读 tts.voice，
+        # 覆盖 get_tts() 返回的 EdgeTTSProvider.voice。channel=None 时合并配置无 tts 段，
+        # voice 保持 get_tts() 默认值（向后兼容）。
+        tts = get_tts()
+        ch_cfg = Config.pipeline(channel)
+        voice = ch_cfg.get("tts", {}).get("voice")
+        if voice is not None and hasattr(tts, "voice"):
+            tts.voice = voice
+        assets = await generate_assets(state, tts=tts, image_provider=img_provider,
                                        audio_dir=audio_dir, store=store)
         # 修正：generate_assets 返回 AssetManifest 模型，写回 state 必须 model_dump()。
         return {"assets": assets.model_dump()}
@@ -114,28 +123,44 @@ def make_compose_node(out_path, duration_per_image=3.0):
     return compose_node
 
 
+def make_review_node(channel=None):
+    """终审节点工厂：返回闭包，SafetyGuard 用合并配置敏感词。
+
+    channel=None 时合并配置无 safety.sensitive_words，SafetyGuard 回退到
+    Config.safety() 的 sensitive_words（向后兼容）。
+    """
+    async def review_final_node(state: ProductionState) -> dict:
+        """终审：注入第三方审核，await check_content，汇总安全检查。critical 走 human_review。"""
+        ch_cfg = Config.pipeline(channel)
+        sensitive_words = ch_cfg.get("safety", {}).get("sensitive_words")
+        guard = SafetyGuard(sensitive_words=sensitive_words, reviewer=get_reviewer())
+        findings_pre = []
+        # 修正：state["script"] 是 dict 视图，brief 用属性访问 state["script"].final 会失败；
+        # 改为 dict 下标取 "final"。
+        script = state.get("script") or {}
+        if script:
+            final_text = script.get("final", "") if isinstance(script, dict) else getattr(script, "final", "")
+            findings_pre.append(await guard.check_content(final_text, stage="script"))
+        gate = guard.final_gate({"findings_pre": findings_pre})
+        if not gate.passed:
+            raise RuntimeError(f"终审未通过: risk={gate.risk_level} action={gate.action}")
+        return {}
+    return review_final_node
+
+
+# 向后兼容：模块级 review_final_node（现有测试直接调用，channel=None 默认）。
 async def review_final_node(state: ProductionState) -> dict:
-    """终审：注入第三方审核，await check_content，汇总安全检查。critical 走 human_review。"""
-    guard = SafetyGuard(reviewer=get_reviewer())
-    findings_pre = []
-    # 修正：state["script"] 是 dict 视图，brief 用属性访问 state["script"].final 会失败；
-    # 改为 dict 下标取 "final"。
-    script = state.get("script") or {}
-    if script:
-        final_text = script.get("final", "") if isinstance(script, dict) else getattr(script, "final", "")
-        findings_pre.append(await guard.check_content(final_text, stage="script"))
-    gate = guard.final_gate({"findings_pre": findings_pre})
-    if not gate.passed:
-        raise RuntimeError(f"终审未通过: risk={gate.risk_level} action={gate.action}")
-    return {}
+    return await make_review_node(None)(state)
 
 
 def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
                      audio_dir="data/output/audio", image_dir="data/output/images",
-                     store=None, tracing_client=None, interrupt_before=None):
+                     store=None, tracing_client=None, interrupt_before=None,
+                     channel: str | None = None):
     """组装并编译主图。
 
     interrupt_before: 节点名列表，在这些节点前中断（测试中途崩溃恢复用）。
+    channel: 频道名，None 用全局配置，具名用合并后频道配置。
     """
     graph = StateGraph(ProductionState)
     script_sg = None
@@ -145,10 +170,10 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
         # 同名字段。子图内部 review["script"] 存 ReviewResult 实例（Task 15 契约，自洽）。
         nonlocal script_sg
         if script_sg is None:
-            script_sg = await script_subgraph_factory(store)
+            script_sg = await script_subgraph_factory(store, channel)
         return await script_sg.ainvoke(state)
 
-    app_config = Config.pipeline()
+    app_config = Config.pipeline(channel)  # 合并后配置
     # tracing_client 未传时从环境变量创建（无凭证降级 Noop）
     if tracing_client is None:
         tracing_client = LangfuseClient.from_env()
@@ -180,9 +205,9 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
     graph.add_node("research", _wrap("research", research_node))
     graph.add_node("script", _wrap("script", script_wrapper))
     graph.add_node("storyboard", _wrap("storyboard", storyboard_node))
-    graph.add_node("assets", _wrap("assets", make_assets_node(audio_dir, image_dir, store)))
+    graph.add_node("assets", _wrap("assets", make_assets_node(audio_dir, image_dir, store, channel)))
     graph.add_node("compose", _wrap("compose", make_compose_node(out_path)))
-    graph.add_node("review", _wrap("review", review_final_node))
+    graph.add_node("review", _wrap("review", make_review_node(channel)))
 
     graph.set_entry_point("collect")
     graph.add_edge("collect", "research")
@@ -199,7 +224,8 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
 async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/output/news.mp4",
                        audio_dir: str = "data/output/audio", image_dir: str = "data/output/images",
                        task_id: str = "task1",
-                       checkpoint_db: str | None = None) -> ProductionState:
+                       checkpoint_db: str | None = None,
+                       channel: str | None = None) -> ProductionState:
     """端到端入口：组装主图并执行，返回最终 state（dict 视图）。
 
     checkpoint_db=None 时用 MemorySaver（向后兼容第一阶段）；
@@ -218,7 +244,8 @@ async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/outpu
         async with AsyncSqliteSaver.from_conn_string(checkpoint_db) as checkpointer:
             await checkpointer.setup()
             app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
-                                   audio_dir=audio_dir, image_dir=image_dir, store=store)
+                                   audio_dir=audio_dir, image_dir=image_dir, store=store,
+                                   channel=channel)
             # 断点恢复：检查该 thread_id 是否已有 checkpoint。
             # 有（含终态或中途）→ ainvoke(None) 从 checkpoint 续跑，skip 已完成节点；
             # 无（首次）→ ainvoke(state) 起新跑。
@@ -231,6 +258,7 @@ async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/outpu
     else:
         checkpointer = MemorySaver()
         app = build_main_graph(checkpointer=checkpointer, out_path=out_path,
-                               audio_dir=audio_dir, image_dir=image_dir, store=store)
+                               audio_dir=audio_dir, image_dir=image_dir, store=store,
+                               channel=channel)
         result = await app.ainvoke(state, config=config)
         return result

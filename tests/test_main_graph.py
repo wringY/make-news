@@ -231,3 +231,33 @@ async def test_review_final_node_passes_clean_script():
         state["script"]["final"] = "这是一段正常的新闻脚本"
         result = await review_final_node(state)
         assert result == {}  # 通过返回空 patch
+
+
+@pytest.mark.asyncio
+async def test_run_pipeline_with_channel(tmp_path):
+    """传 channel 跑通，组件用合并配置；channel=None 行为不变。用 FakeTTS 绕过 edge-tts。"""
+    import os, subprocess
+    from unittest.mock import patch
+    from make_news.orchestration.main_graph import run_pipeline
+    import make_news.orchestration.main_graph as mg
+
+    class FakeTTS:
+        async def generate(self, text, out_path):
+            os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+            subprocess.run(['ffmpeg', '-y', '-f', 'lavfi', '-i', 'anullsrc=r=24000:cl=mono',
+                            '-t', '1', '-c:a', 'libmp3lame', out_path], check=True, capture_output=True)
+            return out_path
+
+    with patch.object(mg, 'get_tts', return_value=FakeTTS()):
+        # channel=None 行为不变
+        result_none = await run_pipeline(
+            news_raw="某新闻事件", url="u",
+            out_path=str(tmp_path / "o_none.mp4"), audio_dir=str(tmp_path / "aud"),
+            image_dir=str(tmp_path / "img"), task_id="ch_none", channel=None)
+        assert os.path.isfile(result_none["video"]["path"])
+        # channel="politics" 跑通（用合并配置）
+        result_pol = await run_pipeline(
+            news_raw="某新闻事件", url="u",
+            out_path=str(tmp_path / "o_pol.mp4"), audio_dir=str(tmp_path / "aud"),
+            image_dir=str(tmp_path / "img"), task_id="ch_pol", channel="politics")
+        assert os.path.isfile(result_pol["video"]["path"])
