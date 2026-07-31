@@ -1,0 +1,41 @@
+# configs/channels.yaml
+default:
+  name: 默认频道
+  tone: 客观中立
+  intro_caption:
+    channel_name: 新闻频道
+    template: 欢迎收看{channel}，今日关注：{topic}
+  outro: 感谢收看，下期再见
+  subtitle_style:
+    font: 思源黑体
+    color: white
+  reflection:
+    thresholds: { script: 7.5, storyboard: 7.0, assets: 8.0, compose: 7.5 }
+    max_retries: 3
+  tts:
+    voice: zh-CN-XiaoxiaoNeural
+  llm:
+    provider: stub
+  safety:
+    sensitive_words: [敏感词1, 敏感词2]
+
+channels:
+  politics:
+    name: 时政频道
+    tone: 严肃权威
+    intro_caption:
+      channel_name: 时政要闻
+      template: "{channel}为您播报，今日要闻：{topic}"
+    reflection:
+      thresholds: { script: 8.0 }
+    tts:
+      voice: zh-CN-YunxiNeural
+  tech:
+    name: 科技频道
+    tone: 轻松前沿
+    intro_caption:
+      channel_name: 科技前沿
+    reflection:
+      thresholds: { script: 7.0 }
+    tts:
+      voice: zh-CN-XiaoyiNeural
