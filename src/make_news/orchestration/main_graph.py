@@ -49,11 +49,17 @@ async def collect_node(state: ProductionState) -> dict:
     return {"news_item": new_news}
 
 
-async def research_node(state: ProductionState) -> dict:
-    agent = ResearcherAgent(llm=get_llm(), ctx_mgr=ContextManager())
-    report = await agent.run(state)
-    # 修正：写回 state 的模型值必须 model_dump()（brief 直接 return report 违反 dict 视图契约）。
-    return {"research": report.model_dump()}
+def make_research_node(channel: str | None = None):
+    """研报节点工厂：返回闭包，get_llm 用频道级模型选择。
+
+    channel=None 时 get_llm(channel=None) 退化到 Config.models()（向后兼容）。
+    """
+    async def research_node(state: ProductionState) -> dict:
+        agent = ResearcherAgent(llm=get_llm(channel=channel), ctx_mgr=ContextManager())
+        report = await agent.run(state)
+        # 修正：写回 state 的模型值必须 model_dump()（brief 直接 return report 违反 dict 视图契约）。
+        return {"research": report.model_dump()}
+    return research_node
 
 
 async def script_subgraph_factory(store, channel=None):
@@ -71,13 +77,13 @@ async def script_subgraph_factory(store, channel=None):
     max_baseline_retries = baseline_cfg.get("max_baseline_retries", 1)
 
     async def execute(state, suggestions=""):
-        agent = ScriptwriterAgent(llm=get_llm(), ctx_mgr=ContextManager(), suggestions=suggestions)
+        agent = ScriptwriterAgent(llm=get_llm(channel=channel), ctx_mgr=ContextManager(), suggestions=suggestions)
         script = await agent.run(state)
         # 修正：写回 state 的 Script 必须 model_dump()（brief 直接 return script 违反契约）。
         return {"script": script.model_dump()}
 
     async def review(state):
-        reviewer = build_reviewer("script", get_llm())
+        reviewer = build_reviewer("script", get_llm(channel=channel))
         return await reviewer.run(state)
 
     return build_reflective_subgraph(
@@ -86,11 +92,26 @@ async def script_subgraph_factory(store, channel=None):
     )
 
 
+def make_storyboard_node(channel: str | None = None):
+    """分镜节点工厂：返回闭包，get_llm 用频道级模型选择。
+
+    channel=None 时 get_llm(channel=None) 退化到 Config.models()（向后兼容）。
+    """
+    async def storyboard_node(state: ProductionState) -> dict:
+        agent = StoryboardAgent(llm=get_llm(channel=channel), ctx_mgr=ContextManager())
+        sb = await agent.run(state)
+        # 修正：Storyboard 写回 state 必须 model_dump()。
+        return {"storyboard": sb.model_dump()}
+    return storyboard_node
+
+
+# 向后兼容：模块级 research_node/storyboard_node（现有测试直接调用，channel=None 默认）。
+async def research_node(state: ProductionState) -> dict:
+    return await make_research_node(None)(state)
+
+
 async def storyboard_node(state: ProductionState) -> dict:
-    agent = StoryboardAgent(llm=get_llm(), ctx_mgr=ContextManager())
-    sb = await agent.run(state)
-    # 修正：Storyboard 写回 state 必须 model_dump()。
-    return {"storyboard": sb.model_dump()}
+    return await make_storyboard_node(None)(state)
 
 
 def make_assets_node(audio_dir, image_dir, store, channel=None):
@@ -202,9 +223,9 @@ def build_main_graph(checkpointer=None, out_path="data/output/news.mp4",
         return langgraph_node
 
     graph.add_node("collect", _wrap("collect", collect_node))
-    graph.add_node("research", _wrap("research", research_node))
+    graph.add_node("research", _wrap("research", make_research_node(channel)))
     graph.add_node("script", _wrap("script", script_wrapper))
-    graph.add_node("storyboard", _wrap("storyboard", storyboard_node))
+    graph.add_node("storyboard", _wrap("storyboard", make_storyboard_node(channel)))
     graph.add_node("assets", _wrap("assets", make_assets_node(audio_dir, image_dir, store, channel)))
     graph.add_node("compose", _wrap("compose", make_compose_node(out_path)))
     graph.add_node("review", _wrap("review", make_review_node(channel)))

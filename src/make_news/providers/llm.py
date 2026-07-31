@@ -34,11 +34,32 @@ class ClaudeLLM(LLMProvider):
         return resp.content[0].text
 
 
-def get_llm(config: dict | None = None) -> LLMProvider:
+def get_llm(config: dict | None = None, channel: str | None = None) -> LLMProvider:
+    """选型 LLM provider。
+
+    channel 优先于 config：channel 给定时用 Config.pipeline(channel) 读合并配置的
+    llm.provider（频道级模型选择，覆盖 models.yaml 的 default_provider）；否则用
+    config 或 Config.models()（向后兼容）。
+
+    合并配置的 llm 结构（见 channels.yaml default 段 llm: provider: <name>）：
+    - llm.provider: 频道覆盖的 provider 名（优先于 default_provider）
+    - llm.default_provider: models.yaml 全局默认（无覆盖时回退）
+    - llm.providers: provider spec 字典；频道配置若不提供则回退到 models.yaml
+    """
     from make_news.config import Config
-    cfg = config or Config.models()
-    name = cfg["llm"]["default_provider"]
-    spec = cfg["llm"]["providers"][name]
+    if channel is not None:
+        cfg = Config.pipeline(channel)
+    else:
+        cfg = config or Config.models()
+    llm_cfg = cfg.get("llm") or {}
+    models_cfg = Config.models().get("llm", {})
+    # 频道覆盖优先（llm.provider）；无覆盖时回退 models.yaml 的 default_provider
+    name = llm_cfg.get("provider") or llm_cfg.get("default_provider") or models_cfg.get("default_provider")
+    if name is None:
+        raise ValueError("llm 配置缺失 provider/default_provider")
+    # providers spec 优先频道自带，否则回退 models.yaml（spec 集中维护）
+    providers = llm_cfg.get("providers") or models_cfg.get("providers", {})
+    spec = providers[name]
     if spec["type"] == "stub":
         return StubLLM()
     if spec["type"] == "claude":
