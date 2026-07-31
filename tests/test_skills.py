@@ -60,8 +60,38 @@ async def test_intro_caption_generates_text(tmp_path):
             return out_path
 
     audio_out = str(tmp_path / "intro.mp3")
-    skill = IntroCaptionFlowSkill(channel_name="测试频道", llm=StubLLM(), tts=FakeTTS())
+    skill = IntroCaptionFlowSkill(channel=None, llm=StubLLM(), tts=FakeTTS())
     ctx = await skill.execute(topic="今日要闻", audio_out=audio_out)
     assert "caption_text" in ctx
     assert "audio_path" in ctx
     assert ctx["audio_path"] == audio_out
+    assert "新闻频道" in ctx["caption_text"]
+
+
+# 追加到 tests/test_skills.py
+@pytest.mark.asyncio
+async def test_intro_caption_reads_channel_template(tmp_path):
+    """不同 channel 读到不同 channel_name；channel=None 用 default。"""
+    from make_news.skills.intro_caption import IntroCaptionFlowSkill
+    from make_news.providers.llm import StubLLM
+
+    class FakeTTS:
+        async def generate(self, text, out_path):
+            import os
+            os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+            with open(out_path, "wb") as f:
+                f.write(b"\x00")
+            return out_path
+
+    audio_out = str(tmp_path / "intro.mp3")
+    # channel=None 用 default（新闻频道）
+    skill_none = IntroCaptionFlowSkill(channel=None, llm=StubLLM(), tts=FakeTTS())
+    ctx_none = await skill_none.execute(topic="今日要闻", audio_out=audio_out)
+    assert "caption_text" in ctx_none
+
+    # channel="politics" 用时政要闻
+    skill_pol = IntroCaptionFlowSkill(channel="politics", llm=StubLLM(), tts=FakeTTS())
+    ctx_pol = await skill_pol.execute(topic="今日要闻", audio_out=audio_out)
+    assert "caption_text" in ctx_pol
+    # StubLLM 回显 system prompt，politics 的 channel_name 时政要闻应在输出中
+    assert "时政要闻" in ctx_pol["caption_text"]

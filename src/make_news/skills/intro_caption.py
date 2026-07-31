@@ -1,4 +1,4 @@
-"""片头字幕 Skill：流程型（LLM 生成字幕文本 + TTS 合成语音）。"""
+"""片头字幕 Skill：流程型（LLM 生成字幕文本 + TTS 合成语音），读频道配置模板。"""
 from make_news.skills.flow import FlowSkill
 from make_news.schema import FlowStep
 
@@ -13,15 +13,19 @@ class _ChannelTTS:
 
 
 class IntroCaptionFlowSkill(FlowSkill):
-    """片头字幕流程：step1 LLM 生成字幕文本，step2 TTS 合成语音。"""
+    """片头字幕流程：step1 LLM 生成字幕文本，step2 TTS 合成语音。读频道配置模板。"""
 
-    def __init__(self, channel_name: str = "新闻频道", llm=None, tts=None, **kw):
-        from make_news.schema import FlowStep
+    def __init__(self, channel: str | None = None, llm=None, tts=None, **kw):
+        from make_news.config import Config
+        ch_cfg = Config.pipeline(channel)
+        intro_cfg = ch_cfg.get("intro_caption", {})
+        channel_name = intro_cfg.get("channel_name", "新闻频道")
+        template = intro_cfg.get("template", "欢迎收看{channel}，今日关注：{topic}")
         steps = [
             FlowStep(
                 name="generate_caption",
                 action="llm",
-                params={"system": f"你是片头字幕撰写人。为频道【{channel_name}】生成一句片头字幕，包含用户给的主题。直接输出字幕文本。"},
+                params={"system": f"你是片头字幕撰写人。为频道【{channel_name}】生成一句片头字幕，包含用户给的主题。模板参考：{template}。直接输出字幕文本。"},
                 input_map={"user": "topic"},
                 output_key="caption_text",
             ),
@@ -43,4 +47,3 @@ class IntroCaptionFlowSkill(FlowSkill):
             tags=["字幕", "片头"],
             **kw,
         )
-        self._channel = channel_name
