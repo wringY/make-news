@@ -1,0 +1,13 @@
+# configs/batch_sample.yaml
+batch:
+  name: 2026-07-31 日常批次
+  defaults:
+    channel: politics
+    out_dir: data/output/batch
+  items:
+    - news_raw: 某地今日发布科技创新扶持政策，重点支持人工智能与新能源领域。
+      url: http://example.com/news1
+      channel: politics
+    - news_raw: 某科技公司发布新一代芯片，性能提升三倍。
+      channel: tech
+    - news_raw: 某地今日发生重大新闻事件，影响深远。

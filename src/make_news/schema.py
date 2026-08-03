@@ -175,3 +175,24 @@ class TaskStatus(BaseModel):
     result: dict | None = None
     error: str | None = None
     progress: str = ""
+
+
+class BatchItemStatus(BaseModel):
+    index: int
+    task_id: str
+    status: Literal["pending", "running", "success", "failed"] = "pending"
+    channel: str | None = None
+    error: str | None = None
+    video_path: str | None = None
+
+
+class BatchStatus(BaseModel):
+    batch_id: str
+    name: str = ""
+    total: int
+    items: list[BatchItemStatus] = Field(default_factory=list)
+    succeeded: int = 0
+    failed: int = 0
+    running: int = 0
+    pending: int = 0
+    progress: float = 0.0
