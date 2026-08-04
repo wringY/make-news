@@ -104,7 +104,7 @@ class ExperienceRecord(BaseModel):
             passed=review.passed, outcome=outcome, **kwargs,
         )
 
-    def to_memory_item(self) -> "MemoryItem":
+    def to_memory_item(self, namespace: str = "experience") -> "MemoryItem":
         issues_text = "; ".join(i.description for i in self.issues)
         content = f"[{self.stage}] {self.suggestions} {issues_text}".strip()
         # 结构化字段平铺到 metadata（ChromaDB where filter 需扁平）
@@ -118,7 +118,7 @@ class ExperienceRecord(BaseModel):
             "issues_json": __import__("json").dumps([i.model_dump() for i in self.issues], ensure_ascii=False),
             "suggestions": self.suggestions,
         }
-        return MemoryItem(id=self.id, namespace="experience", content=content, metadata=metadata)
+        return MemoryItem(id=self.id, namespace=namespace, content=content, metadata=metadata)
 
     @classmethod
     def from_memory_item(cls, m: "MemoryItem") -> "ExperienceRecord":

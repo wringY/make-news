@@ -25,10 +25,16 @@ class ChromaMemoryStore(MemoryStore):
     def _col(self, namespace: str):
         return self.client.get_or_create_collection(name=namespace)
 
+    def _col_name(self, namespace: str) -> str:
+        """ChromaDB collection 名仅允许 [a-zA-Z0-9._-]，channel namespace（如
+        experience:politics）的 ':' 替换为 '_' 以兼容。逻辑 namespace 仍保留原值
+        （item.namespace / 检索参数），仅在物化 collection 名时清洗。"""
+        return namespace.replace(":", "_")
+
     def add(self, item: MemoryItem) -> str:
         if not item.id:
             item.id = uuid.uuid4().hex
-        col = self._col(item.namespace)
+        col = self._col(self._col_name(item.namespace))
         # ChromaDB 拒绝空 dict metadata，空时传 None；MemoryItem 本身保留原始 metadata。
         chroma_meta = item.metadata if item.metadata else None
         col.add(ids=[item.id], documents=[item.content], metadatas=[chroma_meta])
@@ -37,7 +43,7 @@ class ChromaMemoryStore(MemoryStore):
 
     def search(self, namespace: str, query: str, k: int = 5, filter: dict | None = None) -> list[MemoryItem]:
         try:
-            col = self.client.get_collection(name=namespace)
+            col = self.client.get_collection(name=self._col_name(namespace))
         except Exception:
             return []
         res = col.query(query_texts=[query], n_results=k, where=filter)
