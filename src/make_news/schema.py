@@ -196,3 +196,53 @@ class BatchStatus(BaseModel):
     running: int = 0
     pending: int = 0
     progress: float = 0.0
+
+
+class PublishResult(BaseModel):
+    video_id: str
+    platform: str
+    url: str = ""
+    published_at: str = ""
+    metadata: dict = Field(default_factory=dict)
+
+
+class PlaybackFeedback(BaseModel):
+    video_id: str
+    channel: str | None = None
+    views: int = 0
+    completion_rate: float = 0.0
+    likes: int = 0
+    coins: int = 0
+    avg_watch_duration: float = 0.0
+    collected_at: str = ""
+    quality_score: float = 0.0
+
+    def to_memory_item(self, namespace: str = "playback") -> "MemoryItem":
+        content = f"[{self.video_id}] views={self.views} completion={self.completion_rate} quality={self.quality_score}"
+        metadata = {
+            "video_id": self.video_id,
+            "channel": self.channel or "",
+            "views": self.views,
+            "completion_rate": self.completion_rate,
+            "likes": self.likes,
+            "coins": self.coins,
+            "avg_watch_duration": self.avg_watch_duration,
+            "quality_score": self.quality_score,
+            "collected_at": self.collected_at,
+        }
+        return MemoryItem(id=self.video_id, namespace=namespace, content=content, metadata=metadata)
+
+    @classmethod
+    def from_memory_item(cls, m: "MemoryItem") -> "PlaybackFeedback":
+        md = m.metadata
+        return cls(
+            video_id=md.get("video_id", m.id),
+            channel=md.get("channel") or None,
+            views=md.get("views", 0),
+            completion_rate=md.get("completion_rate", 0.0),
+            likes=md.get("likes", 0),
+            coins=md.get("coins", 0),
+            avg_watch_duration=md.get("avg_watch_duration", 0.0),
+            collected_at=md.get("collected_at", ""),
+            quality_score=md.get("quality_score", 0.0),
+        )
