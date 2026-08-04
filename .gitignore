@@ -8,3 +8,7 @@ data/memory.db
 data/cache/
 data/output/
 .env
+*.audio.mp3
+*.audio.txt
+*.concat.txt
+*.silent.mp4

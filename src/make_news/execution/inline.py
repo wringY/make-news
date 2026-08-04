@@ -10,7 +10,16 @@ class InlineExecutor(PipelineExecutor):
         self._tasks: dict[str, TaskStatus] = {}
 
     async def submit(self, news_raw: str, url: str = "", **kwargs) -> str:
+        import os
+        from make_news.execution.channel_manager import ChannelManager
         task_id = kwargs.pop("task_id", _uuid.uuid4().hex)
+        channel = kwargs.get("channel")
+        # 频道隔离 checkpoint_db（若调用方未显式传 checkpoint_db）
+        if "checkpoint_db" not in kwargs:
+            cm = ChannelManager()
+            ckpt_dir = cm.checkpoint_dir(channel)
+            os.makedirs(ckpt_dir, exist_ok=True)
+            kwargs["checkpoint_db"] = os.path.join(ckpt_dir, f"{task_id}.db")
         self._tasks[task_id] = TaskStatus(task_id=task_id, status="running")
         try:
             from make_news.orchestration.main_graph import run_pipeline

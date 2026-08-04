@@ -144,3 +144,33 @@ async def test_subgraph_regular_retry_does_not_consume_baseline_quota(tmp_path):
     await sg.ainvoke(state)
     # 期望：初始1 + 常规retry1 + 基准retry1 = 3 次 execute
     assert calls["n"] == 3, f"期望3次execute，实际{calls['n']}"
+
+
+@pytest.mark.asyncio
+async def test_subgraph_writes_experience_to_channel_namespace(tmp_path):
+    """子图归档经验到频道隔离 namespace（experience:politics）。"""
+    from make_news.orchestration.subgraphs import build_reflective_subgraph
+    from make_news.orchestration.state import make_initial_state
+    from make_news.reflection.baseline import BaselineComparator
+    from make_news.experience.writer import ExperienceWriter
+    from make_news.experience.reader import ExperienceReader
+    from make_news.memory.store import ChromaMemoryStore
+    from make_news.schema import ReviewResult, Script
+
+    store = ChromaMemoryStore(persist_dir=str(tmp_path / "c"), meta_db=str(tmp_path / "m.db"))
+    writer = ExperienceWriter(store)
+
+    async def execute(state, suggestions=""):
+        return {"script": Script(final="s", draft="s").model_dump()}
+
+    async def review(state):
+        return ReviewResult(score=9.0, passed=True, suggestions="")
+
+    sg = build_reflective_subgraph(execute, review, stage="script", threshold=7.5,
+                                   max_retries=3, writer=writer, channel="politics")
+    state = make_initial_state("t1", "新闻", "u")
+    state["meta"]["task_id"] = "t1"
+    await sg.ainvoke(state)
+    records = ExperienceReader(store).recent("script", channel="politics")
+    assert len(records) == 1
+    assert records[0].task_id == "t1"

@@ -72,6 +72,7 @@ async def script_subgraph_factory(store, channel=None):
         ExperienceReader(store),
         min_samples=baseline_cfg.get("min_samples", 5),
         sigma=baseline_cfg.get("sigma", 1.0),
+        channel=channel,
     ) if store is not None else None
     writer = ExperienceWriter(store) if store is not None else None
     max_baseline_retries = baseline_cfg.get("max_baseline_retries", 1)
@@ -89,6 +90,7 @@ async def script_subgraph_factory(store, channel=None):
     return build_reflective_subgraph(
         execute, review, stage="script", threshold=threshold, max_retries=max_retries,
         comparator=comparator, writer=writer, max_baseline_retries=max_baseline_retries,
+        channel=channel,
     )
 
 
@@ -130,7 +132,7 @@ def make_assets_node(audio_dir, image_dir, store, channel=None):
         if voice is not None and hasattr(tts, "voice"):
             tts.voice = voice
         assets = await generate_assets(state, tts=tts, image_provider=img_provider,
-                                       audio_dir=audio_dir, store=store)
+                                       audio_dir=audio_dir, store=store, channel=channel)
         # 修正：generate_assets 返回 AssetManifest 模型，写回 state 必须 model_dump()。
         return {"assets": assets.model_dump()}
     return assets_node
@@ -255,7 +257,10 @@ async def run_pipeline(news_raw: str, url: str = "", out_path: str = "data/outpu
     import os
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     os.makedirs(audio_dir, exist_ok=True)
-    store = ChromaMemoryStore()
+    from make_news.execution.channel_manager import ChannelManager
+    cm = ChannelManager()
+    paths = cm.memory_paths(channel)
+    store = ChromaMemoryStore(persist_dir=paths["chroma"], meta_db=paths["meta_db"])
     state = make_initial_state(task_id=task_id, news_raw=news_raw, url=url)
     config = {"configurable": {"thread_id": task_id}}
 
