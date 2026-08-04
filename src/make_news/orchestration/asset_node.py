@@ -9,16 +9,17 @@ from make_news.providers.tts import get_tts
 from make_news.providers.image import get_image
 from make_news.schema import Asset, AssetManifest, VideoArtifact, MemoryItem
 from make_news.skills.asset_dedup import AssetDedupSkill
+from make_news.execution.channel_namespace import _namespace
 
 
 async def generate_assets(state: dict, tts: TTSProvider | None = None,
                           image_provider: ImageProvider | None = None,
                           audio_dir: str = "data/output/audio",
-                          store=None) -> AssetManifest:
+                          store=None, channel: str | None = None) -> AssetManifest:
     tts = tts or get_tts()
     image_provider = image_provider or get_image()
     os.makedirs(audio_dir, exist_ok=True)
-    dedup = AssetDedupSkill(store=store) if store else None
+    dedup = AssetDedupSkill(store=store, channel=channel) if store else None
 
     storyboard = state.get("storyboard") or {}
     shots = storyboard.get("shots", []) if isinstance(storyboard, dict) else []
@@ -51,7 +52,7 @@ async def generate_assets(state: dict, tts: TTSProvider | None = None,
                 tag = ",".join(storyboard.get("tags", [])) if isinstance(storyboard, dict) else ""
                 store.add(MemoryItem(
                     id=f"mat_{index}_{uuid.uuid4().hex}",
-                    namespace="materials",
+                    namespace=_namespace("materials", channel),
                     content=image_prompt,
                     metadata={"path": p, "tag": tag, "index": index, "source": "generated"},
                 ))

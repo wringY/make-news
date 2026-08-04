@@ -95,3 +95,19 @@ async def test_intro_caption_reads_channel_template(tmp_path):
     assert "caption_text" in ctx_pol
     # StubLLM 回显 system prompt，politics 的 channel_name 时政要闻应在输出中
     assert "时政要闻" in ctx_pol["caption_text"]
+
+
+@pytest.mark.asyncio
+async def test_asset_dedup_channel_isolation(tmp_path):
+    """politics 写 materials，tech 检索不到（隔离）。"""
+    from make_news.skills.asset_dedup import AssetDedupSkill
+    from make_news.memory.store import ChromaMemoryStore
+    from make_news.schema import MemoryItem
+    store = ChromaMemoryStore(persist_dir=str(tmp_path / "c"), meta_db=str(tmp_path / "m.db"))
+    store.add(MemoryItem(id="m1", namespace="materials:politics", content="红色图", metadata={"path": "/p.png"}))
+    pol = AssetDedupSkill(store=store, channel="politics")
+    tech = AssetDedupSkill(store=store, channel="tech")
+    r_pol = await pol.execute(query="红色")
+    r_tech = await tech.execute(query="红色")
+    assert r_pol["hit"] is True
+    assert r_tech["hit"] is False
