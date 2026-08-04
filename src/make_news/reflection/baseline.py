@@ -4,13 +4,14 @@ from make_news.schema import BaselineReport
 
 
 class BaselineComparator:
-    def __init__(self, reader: ExperienceReader, min_samples: int = 5, sigma: float = 1.0):
+    def __init__(self, reader: ExperienceReader, min_samples: int = 5, sigma: float = 1.0, channel: str | None = None):
         self.reader = reader
         self.min_samples = min_samples
         self.sigma = sigma
+        self._channel = channel
 
     def compare(self, stage: str, score: float) -> BaselineReport:
-        records = self.reader.recent(stage, k=100)
+        records = self.reader.recent(stage, channel=self._channel, k=100)
         n = len(records)
         if n < self.min_samples:
             return BaselineReport(sample_size=n, note=f"冷启动：样本 {n} < {self.min_samples}，无历史基准")

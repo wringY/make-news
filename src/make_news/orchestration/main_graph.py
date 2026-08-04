@@ -72,6 +72,7 @@ async def script_subgraph_factory(store, channel=None):
         ExperienceReader(store),
         min_samples=baseline_cfg.get("min_samples", 5),
         sigma=baseline_cfg.get("sigma", 1.0),
+        channel=channel,
     ) if store is not None else None
     writer = ExperienceWriter(store) if store is not None else None
     max_baseline_retries = baseline_cfg.get("max_baseline_retries", 1)
