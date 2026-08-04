@@ -32,3 +32,8 @@ distributor:
     stub:
       type: stub
       output_dir: data/published
+collector:
+  default_provider: stub
+  providers:
+    stub:
+      type: stub
