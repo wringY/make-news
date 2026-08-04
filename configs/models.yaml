@@ -26,3 +26,9 @@ reviewer:
       banned_phrases:
         - 违禁词1
         - 违禁词2
+distributor:
+  default_provider: stub
+  providers:
+    stub:
+      type: stub
+      output_dir: data/published
