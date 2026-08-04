@@ -16,6 +16,7 @@ def build_reflective_subgraph(
     comparator: BaselineComparator | None = None,
     writer: ExperienceWriter | None = None,
     max_baseline_retries: int = 1,
+    channel: str | None = None,
 ):
     sub = StateGraph(ProductionState)
 
@@ -89,7 +90,7 @@ def build_reflective_subgraph(
                         max_baseline_retries=max_baseline_retries)
         outcome = "passed" if action == "pass" else ("retried" if action == "retry" else "human")
         task_id = meta.get("task_id", "unknown")
-        writer.write(stage, result, outcome, task_id)
+        writer.write(stage, result, outcome, task_id, channel=channel)
         return {}
 
     sub.add_node("execute", execute_node)
