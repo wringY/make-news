@@ -12,3 +12,4 @@ data/output/
 *.audio.txt
 *.concat.txt
 *.silent.mp4
+data/checkpoints/
