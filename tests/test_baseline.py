@@ -99,3 +99,41 @@ def test_channel_default_none_reads_global_namespace(store):
     assert rep.mean is not None
     assert abs(rep.mean - 8.0) < 1e-6
     assert rep.below_baseline is True
+
+
+# 追加到 tests/test_baseline.py
+from make_news.distribution.writer import FeedbackWriter, FeedbackReader
+from make_news.schema import PlaybackFeedback
+
+
+@pytest.mark.asyncio
+async def test_baseline_consumes_playback_when_reader_injected(store):
+    """playback_reader 注入且样本充足时，note 含播放表现参照。
+
+    playback 消费受 experience 基准门控：需同时写入足量 experience 样本越过冷启动，
+    否则 compare 直接返回冷启动 note，不补充播放参照（关键契约）。
+    """
+    from make_news.reflection.baseline import BaselineComparator
+    from make_news.experience.reader import ExperienceReader
+    # experience 基准样本（越过冷启动门控）
+    ew = ExperienceWriter(store)
+    for s in [8.0, 8.0, 8.0, 8.0, 8.0]:
+        ew.write("script", _review(s), "passed", "t1")
+    w = FeedbackWriter(store)
+    for i in range(6):
+        w.write(PlaybackFeedback(video_id=f"v{i}", channel=None, quality_score=8.0))
+    pb_reader = FeedbackReader(store)
+    cmp = BaselineComparator(ExperienceReader(store), min_samples=5, sigma=1.0,
+                             channel=None, playback_reader=pb_reader)
+    rep = cmp.compare("script", 7.0)
+    assert "播放" in rep.note or "playback" in rep.note.lower()
+
+
+def test_baseline_playback_reader_none_degrades(store):
+    """playback_reader=None 时不消费 playback（向后兼容）。"""
+    from make_news.reflection.baseline import BaselineComparator
+    from make_news.experience.reader import ExperienceReader
+    cmp = BaselineComparator(ExperienceReader(store), min_samples=5, sigma=1.0, channel=None)
+    rep = cmp.compare("script", 7.0)
+    # 无 experience 样本 → 冷启动 note，不含播放
+    assert "播放" not in rep.note
